@@ -44,6 +44,8 @@ class Settings:
     # =========================================================================
     # LLM 大模型配置
     # =========================================================================
+    DASHSCOPE_API_KEY: str = (os.getenv("DASHSCOPE_API_KEY") or "").strip()
+    DASHSCOPE_MODEL: str = os.getenv("DASHSCOPE_MODEL", "qwen-plus")
     LLM_MODEL_ID: str = os.getenv("LLM_MODEL_ID", "deepseek-chat")
     LLM_API_KEY: str = (os.getenv("LLM_API_KEY") or "").strip()
     LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "https://api.deepseek.com")
@@ -156,15 +158,17 @@ class Settings:
     def validate(self) -> list[str]:
         """验证关键配置项，返回缺失配置列表"""
         warnings = []
-        if not self.LLM_API_KEY or self.LLM_API_KEY == "your-api-key-here":
-            warnings.append("LLM_API_KEY 未配置，智能体功能将不可用")
+        if not self.is_agent_ready():
+            warnings.append("DASHSCOPE_API_KEY 或 LLM_API_KEY 未配置，智能体功能将不可用")
         if not self.MX_APIKEY or self.MX_APIKEY == "your-mx-apikey-here":
             warnings.append("MX_APIKEY 未配置，外部金融数据服务将不可用")
         return warnings
 
     def is_agent_ready(self) -> bool:
         """检查智能体层是否就绪"""
-        return bool(self.LLM_API_KEY and self.LLM_API_KEY != "your-api-key-here")
+        dashscope_ready = bool(self.DASHSCOPE_API_KEY and self.DASHSCOPE_API_KEY != "your-api-key-here")
+        compatible_ready = bool(self.LLM_API_KEY and self.LLM_API_KEY != "your-api-key-here")
+        return dashscope_ready or compatible_ready
 
     def is_skills_ready(self) -> bool:
         """检查外部服务层是否就绪"""
