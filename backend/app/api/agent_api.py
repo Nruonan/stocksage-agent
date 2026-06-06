@@ -6,7 +6,6 @@ Agent分析流式 API — 舆情分析、数据分析流式接口
 
 import json
 import logging
-import threading
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
@@ -14,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.dependencies.auth import current_user_id, get_current_user
 from app.models.user import User
-from app.services import history_service
+from app.services import history_service, record_service
 
 router = APIRouter(prefix="/agent", tags=["Agent分析"])
 logger = logging.getLogger(__name__)
@@ -26,7 +25,7 @@ class AnalysisRequest(BaseModel):
 
 
 def _save_to_history(analysis_type, content, stock_code, stock_name, title, user_id="default"):
-    """在后台线程中保存分析历史"""
+    """保存分析历史，并把失败写入日志。"""
     try:
         kwargs = {
             "analysis_type": analysis_type,
@@ -50,9 +49,76 @@ def _delta_text(ev: dict) -> str:
     return (ev.get("content") or ev.get("text") or "") if isinstance(ev, dict) else ""
 
 
+def _start_analysis_run(analysis_type: str, stock_code: str, stock_name: str, title: str, user_id: str) -> int | None:
+    try:
+        result = history_service.run_async_history_call(
+            record_service.create_analysis_run(
+                analysis_type=analysis_type,
+                user_id=user_id,
+                stock_code=stock_code or None,
+                stock_name=stock_name or None,
+                title=title,
+                request_payload={"stock_code": stock_code, "stock_name": stock_name},
+            )
+        )
+        if result.get("success"):
+            return result["run"]["id"]
+        logger.warning("创建分析任务失败: type=%s stock=%s error=%s", analysis_type, stock_code, result.get("error"))
+    except Exception as exc:
+        logger.warning("创建分析任务失败: type=%s stock=%s error=%s", analysis_type, stock_code, exc)
+    return None
+
+
+def _save_analysis_event(run_id: int | None, event_index: int, event: dict) -> None:
+    if run_id is None:
+        return
+    try:
+        result = history_service.run_async_history_call(
+            record_service.save_analysis_event(run_id=run_id, event_index=event_index, event=event)
+        )
+        if not result.get("success"):
+            logger.warning("保存分析事件失败: run=%s index=%s error=%s", run_id, event_index, result.get("error"))
+    except Exception as exc:
+        logger.warning("保存分析事件失败: run=%s index=%s error=%s", run_id, event_index, exc)
+
+
+def _save_analysis_artifact(run_id: int | None, title: str, content: str) -> None:
+    if run_id is None or not content:
+        return
+    try:
+        result = history_service.run_async_history_call(
+            record_service.save_analysis_artifact(run_id=run_id, title=title, content=content)
+        )
+        if not result.get("success"):
+            logger.warning("保存分析产物失败: run=%s error=%s", run_id, result.get("error"))
+    except Exception as exc:
+        logger.warning("保存分析产物失败: run=%s error=%s", run_id, exc)
+
+
+def _finish_analysis_run(run_id: int | None, status: str, error_message: str | None = None) -> None:
+    if run_id is None:
+        return
+    try:
+        result = history_service.run_async_history_call(
+            record_service.finish_analysis_run(run_id=run_id, status=status, error_message=error_message)
+        )
+        if not result.get("success"):
+            logger.warning("更新分析任务失败: run=%s status=%s error=%s", run_id, status, result.get("error"))
+    except Exception as exc:
+        logger.warning("更新分析任务失败: run=%s status=%s error=%s", run_id, status, exc)
+
+
 def iter_sentiment_analysis_ndjson(stock_code: str, stock_name: str, user_id: str = "default"):
     """生成舆情分析 NDJSON 行（字符串迭代器，含尾部换行）。"""
     collected_content = []
+    title = f"{stock_name or stock_code} 舆情分析"
+    run_id = _start_analysis_run("sentiment", stock_code, stock_name, title, user_id)
+    event_index = 0
+    if run_id is not None:
+        meta_event = {"type": "meta", "run_id": run_id, "analysis_type": "sentiment"}
+        _save_analysis_event(run_id, event_index, meta_event)
+        event_index += 1
+        yield json.dumps(meta_event, ensure_ascii=False) + "\n"
     try:
         from agents.agent_system import get_agent_system
 
@@ -60,29 +126,40 @@ def iter_sentiment_analysis_ndjson(stock_code: str, stock_name: str, user_id: st
         for event in asys.analyze_sentiment_stream(stock_code, stock_name):
             if event.get("type") == "delta":
                 collected_content.append(_delta_text(event))
+            _save_analysis_event(run_id, event_index, event)
+            event_index += 1
             yield json.dumps(event, ensure_ascii=False) + "\n"
 
         full_content = "".join(collected_content)
         if full_content:
-            threading.Thread(
-                target=_save_to_history,
-                args=(
-                    "sentiment",
-                    full_content,
-                    stock_code,
-                    stock_name,
-                    f"{stock_name or stock_code} 舆情分析",
-                    user_id,
-                ),
-                daemon=True,
-            ).start()
+            _save_analysis_artifact(run_id, title, full_content)
+            _save_to_history(
+                "sentiment",
+                full_content,
+                stock_code,
+                stock_name,
+                title,
+                user_id,
+            )
+        _finish_analysis_run(run_id, "succeeded")
     except Exception as e:
-        yield json.dumps({"type": "error", "content": f"舆情分析服务错误: {e}"}, ensure_ascii=False) + "\n"
+        error_event = {"type": "error", "content": f"舆情分析服务错误: {e}"}
+        _save_analysis_event(run_id, event_index, error_event)
+        _finish_analysis_run(run_id, "failed", str(e))
+        yield json.dumps(error_event, ensure_ascii=False) + "\n"
 
 
 def iter_data_analysis_ndjson(stock_code: str, stock_name: str, user_id: str = "default"):
     """生成数据分析 NDJSON 行。"""
     collected_content = []
+    title = f"{stock_name or stock_code} 数据分析"
+    run_id = _start_analysis_run("data_analysis", stock_code, stock_name, title, user_id)
+    event_index = 0
+    if run_id is not None:
+        meta_event = {"type": "meta", "run_id": run_id, "analysis_type": "data_analysis"}
+        _save_analysis_event(run_id, event_index, meta_event)
+        event_index += 1
+        yield json.dumps(meta_event, ensure_ascii=False) + "\n"
     try:
         from agents.agent_system import get_agent_system
 
@@ -90,24 +167,27 @@ def iter_data_analysis_ndjson(stock_code: str, stock_name: str, user_id: str = "
         for event in asys.analyze_data_stream(stock_code, stock_name):
             if event.get("type") == "delta":
                 collected_content.append(_delta_text(event))
+            _save_analysis_event(run_id, event_index, event)
+            event_index += 1
             yield json.dumps(event, ensure_ascii=False) + "\n"
 
         full_content = "".join(collected_content)
         if full_content:
-            threading.Thread(
-                target=_save_to_history,
-                args=(
-                    "data_analysis",
-                    full_content,
-                    stock_code,
-                    stock_name,
-                    f"{stock_name or stock_code} 数据分析",
-                    user_id,
-                ),
-                daemon=True,
-            ).start()
+            _save_analysis_artifact(run_id, title, full_content)
+            _save_to_history(
+                "data_analysis",
+                full_content,
+                stock_code,
+                stock_name,
+                title,
+                user_id,
+            )
+        _finish_analysis_run(run_id, "succeeded")
     except Exception as e:
-        yield json.dumps({"type": "error", "content": f"数据分析服务错误: {e}"}, ensure_ascii=False) + "\n"
+        error_event = {"type": "error", "content": f"数据分析服务错误: {e}"}
+        _save_analysis_event(run_id, event_index, error_event)
+        _finish_analysis_run(run_id, "failed", str(e))
+        yield json.dumps(error_event, ensure_ascii=False) + "\n"
 
 
 @router.post("/sentiment/stream")

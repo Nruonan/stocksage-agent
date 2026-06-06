@@ -7,6 +7,7 @@
 
 import sys
 import os
+import logging
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -21,7 +22,69 @@ for p in [_AGENTS_DIR, str(_PROJECT_ROOT)]:
 
 from agents.text_truncation import truncate_at_natural_boundary
 from app.config import settings
-from app.services import history_service
+from app.services import history_service, record_service
+
+
+logger = logging.getLogger(__name__)
+
+
+def _start_buffett_run(stock_code: str, stock_name: str, title: str, user_id: str) -> int | None:
+    try:
+        result = history_service.run_async_history_call(
+            record_service.create_analysis_run(
+                analysis_type="buffett",
+                user_id=user_id,
+                stock_code=stock_code or None,
+                stock_name=stock_name or None,
+                title=title,
+                request_payload={"stock_code": stock_code, "stock_name": stock_name},
+            )
+        )
+        if result.get("success"):
+            return result["run"]["id"]
+        logger.warning("创建巴菲特分析任务失败: stock=%s error=%s", stock_code, result.get("error"))
+    except Exception as exc:
+        logger.warning("创建巴菲特分析任务失败: stock=%s error=%s", stock_code, exc)
+    return None
+
+
+def _save_buffett_event(run_id: int | None, event_index: int, event: dict) -> None:
+    if run_id is None:
+        return
+    try:
+        result = history_service.run_async_history_call(
+            record_service.save_analysis_event(run_id=run_id, event_index=event_index, event=event)
+        )
+        if not result.get("success"):
+            logger.warning("保存巴菲特分析事件失败: run=%s index=%s error=%s", run_id, event_index, result.get("error"))
+    except Exception as exc:
+        logger.warning("保存巴菲特分析事件失败: run=%s index=%s error=%s", run_id, event_index, exc)
+
+
+def _save_buffett_artifact(run_id: int | None, title: str, content: str) -> None:
+    if run_id is None or not content:
+        return
+    try:
+        result = history_service.run_async_history_call(
+            record_service.save_analysis_artifact(run_id=run_id, title=title, content=content)
+        )
+        if not result.get("success"):
+            logger.warning("保存巴菲特分析产物失败: run=%s error=%s", run_id, result.get("error"))
+    except Exception as exc:
+        logger.warning("保存巴菲特分析产物失败: run=%s error=%s", run_id, exc)
+
+
+def _finish_buffett_run(run_id: int | None, status: str, error_message: str | None = None) -> None:
+    if run_id is None:
+        return
+    try:
+        result = history_service.run_async_history_call(
+            record_service.finish_analysis_run(run_id=run_id, status=status, error_message=error_message)
+        )
+        if not result.get("success"):
+            logger.warning("更新巴菲特分析任务失败: run=%s status=%s error=%s", run_id, status, result.get("error"))
+    except Exception as exc:
+        logger.warning("更新巴菲特分析任务失败: run=%s status=%s error=%s", run_id, status, exc)
 
 
 # ====================================================================
@@ -545,14 +608,35 @@ def iter_buffett_ai_report_events(
     user_id: str = "default",
 ) -> Iterator[Dict[str, Any]]:
     """供 NDJSON 流式响应：通过巴菲特评估Agent (ReflectionAgent) 生成报告。"""
+    code = (stock_code or "").strip()
+    requested_name = (stock_name or "").strip()
+    title = f"{requested_name or code} 巴菲特评估"
+    run_id = _start_buffett_run(code, requested_name, title, user_id)
+    event_index = 0
+    if run_id is not None:
+        meta_event = {
+            "type": "meta",
+            "run_id": run_id,
+            "analysis_type": "buffett",
+            "stock_code": code,
+            "stock_name": requested_name,
+        }
+        _save_buffett_event(run_id, event_index, meta_event)
+        event_index += 1
+        yield meta_event
+
     prep = prepare_buffett_ai_messages(stock_code, stock_name)
     if not prep.get("ok"):
-        yield {"type": "error", "message": prep.get("error") or "准备失败"}
+        error_message = prep.get("error") or "准备失败"
+        error_event = {"type": "error", "message": error_message}
+        _save_buffett_event(run_id, event_index, error_event)
+        _finish_buffett_run(run_id, "failed", error_message)
+        yield error_event
         return
 
-    code = (stock_code or "").strip()
     name = prep.get("name") or code
-    yield {"type": "meta", "stock_code": code, "stock_name": name}
+    if run_id is None:
+        yield {"type": "meta", "stock_code": code, "stock_name": name}
     collected_content: list[str] = []
 
     try:
@@ -564,10 +648,17 @@ def iter_buffett_ai_report_events(
         ):
             if isinstance(event, dict) and event.get("type") == "delta":
                 collected_content.append(str(event.get("content") or event.get("text") or ""))
+            _save_buffett_event(
+                run_id,
+                event_index,
+                event if isinstance(event, dict) else {"type": "message", "content": str(event)},
+            )
+            event_index += 1
             yield event
 
         full_content = "".join(collected_content).strip()
         if full_content:
+            _save_buffett_artifact(run_id, f"{name or code} 巴菲特评估", full_content)
             save_kwargs = {
                 "analysis_type": "buffett",
                 "content": full_content,
@@ -580,9 +671,15 @@ def iter_buffett_ai_report_events(
             history_service.run_async_history_call(
                 history_service.save_analysis(**save_kwargs)
             )
-        yield {"type": "done"}
+        done_event = {"type": "done"}
+        _save_buffett_event(run_id, event_index, done_event)
+        _finish_buffett_run(run_id, "succeeded")
+        yield done_event
     except Exception as e:
-        yield {"type": "error", "message": str(e)}
+        error_event = {"type": "error", "message": str(e)}
+        _save_buffett_event(run_id, event_index, error_event)
+        _finish_buffett_run(run_id, "failed", str(e))
+        yield error_event
 
 
 def generate_buffett_ai_report(stock_code: str, stock_name: str = "") -> dict:

@@ -20,13 +20,26 @@ class ChatRequest(BaseModel):
     stock_code: str = Field("", description="关联股票代码（可选）")
     stock_name: str = Field("", description="关联股票名称（可选）")
     history: list = Field(default_factory=list, description="对话历史")
+    session_id: int | None = Field(None, description="会话ID（可选，不传则自动创建）")
 
 
-def _make_chat_stream(message: str, stock_code: str, stock_name: str, history: list, user_id: str):
+def _make_chat_stream(
+    message: str,
+    stock_code: str,
+    stock_name: str,
+    history: list,
+    user_id: str,
+    session_id: int | None,
+):
     """生成NDJSON流式响应"""
     try:
         for event in chat_service.iter_chat_stream_events(
-            message, stock_code, stock_name, history, user_id=user_id
+            message,
+            stock_code,
+            stock_name,
+            history,
+            user_id=user_id,
+            session_id=session_id,
         ):
             yield json.dumps(event, ensure_ascii=False) + "\n"
     except Exception as e:
@@ -48,6 +61,7 @@ async def chat_stream(body: ChatRequest, current_user: User = Depends(get_curren
             body.stock_name,
             body.history,
             current_user_id(current_user),
+            body.session_id,
         ),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

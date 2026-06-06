@@ -5,6 +5,9 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+BACKEND_DIR = PROJECT_ROOT / "backend"
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
 
 
 def test_dashscope_native_settings(monkeypatch):
@@ -172,6 +175,264 @@ def test_coordinator_merge_uses_agent_results_when_model_returns_no_text(monkeyp
     assert "advisor text" in text
 
 
+def test_chat_stream_loads_database_context_and_saves_chat(monkeypatch):
+    from app.services import chat_service, history_service, record_service
+    import agents.agent_system as agent_system
+
+    captured = {}
+    saved = []
+    record_calls = []
+
+    async def fake_context(**kwargs):
+        captured["context_kwargs"] = kwargs
+        return [{"role": "system", "content": "历史上下文: 最近保存的分析"}]
+
+    async def fake_save(**kwargs):
+        saved.append(kwargs)
+        return {"success": True, "id": 101}
+
+    async def fake_session(**kwargs):
+        record_calls.append(("session", kwargs))
+        return {
+            "success": True,
+            "session": {
+                "id": 202,
+                "title": kwargs["title_seed"],
+                "stock_code": kwargs["stock_code"],
+                "stock_name": kwargs["stock_name"],
+            },
+        }
+
+    async def fake_conversation_context(**kwargs):
+        captured["conversation_context_kwargs"] = kwargs
+        return [{"role": "assistant", "content": "上一轮助手回答"}]
+
+    async def fake_message(**kwargs):
+        record_calls.append(("message", kwargs))
+        return {"success": True, "message": {"id": len(record_calls)}}
+
+    class FakeAgentSystem:
+        def chat_stream(self, text, history):
+            captured["text"] = text
+            captured["history"] = history
+            yield {"type": "thinking", "content": "thinking"}
+            yield {"type": "delta", "content": "助手回答"}
+            yield {"type": "summary", "content": "补充总结"}
+            yield {"type": "done"}
+
+    monkeypatch.setattr(history_service, "get_chat_context_messages", fake_context, raising=False)
+    monkeypatch.setattr(history_service, "save_analysis", fake_save)
+    monkeypatch.setattr(record_service, "get_or_create_conversation_session", fake_session)
+    monkeypatch.setattr(record_service, "get_recent_conversation_context_messages", fake_conversation_context)
+    monkeypatch.setattr(record_service, "save_conversation_message", fake_message)
+    monkeypatch.setattr(agent_system, "get_agent_system", lambda: FakeAgentSystem())
+
+    events = list(
+        chat_service.iter_chat_stream_events(
+            "用户问题",
+            stock_code="600519",
+            stock_name="贵州茅台",
+            history=[{"role": "user", "content": "前端历史"}],
+        )
+    )
+
+    assert events[-1] == {"type": "done"}
+    assert events[0] == {
+        "type": "meta",
+        "session_id": 202,
+        "stock_code": "600519",
+        "stock_name": "贵州茅台",
+    }
+    assert captured["text"] == "[股票: 贵州茅台(600519)] 用户问题"
+    assert captured["history"] == [
+        {"role": "user", "content": "前端历史"},
+        {"role": "assistant", "content": "上一轮助手回答"},
+        {"role": "system", "content": "历史上下文: 最近保存的分析"},
+    ]
+    assert captured["conversation_context_kwargs"] == {"user_id": "default", "session_id": 202}
+    assert captured["context_kwargs"]["stock_code"] == "600519"
+    assert record_calls == [
+        (
+            "session",
+            {
+                "user_id": "default",
+                "stock_code": "600519",
+                "stock_name": "贵州茅台",
+                "title_seed": "用户问题",
+                "session_id": None,
+            },
+        ),
+        (
+            "message",
+            {
+                "session_id": 202,
+                "user_id": "default",
+                "role": "user",
+                "content": "用户问题",
+                "stock_code": "600519",
+                "stock_name": "贵州茅台",
+            },
+        ),
+        (
+            "message",
+            {
+                "session_id": 202,
+                "user_id": "default",
+                "role": "assistant",
+                "content": "助手回答",
+                "stock_code": "600519",
+                "stock_name": "贵州茅台",
+            },
+        ),
+    ]
+    assert saved == [
+        {
+            "analysis_type": "chat",
+            "content": "## 用户问题\n用户问题\n\n## 助手回答\n助手回答\n\n**总结**: 补充总结",
+            "stock_code": "600519",
+            "stock_name": "贵州茅台",
+            "title": "贵州茅台 AI 对话",
+        }
+    ]
+
+
+def test_buffett_stream_saves_report_to_history(monkeypatch):
+    from app.services import buffett_service, history_service, record_service
+    import agents.advisor_agent as advisor_agent
+
+    saved = []
+    record_calls = []
+
+    async def fake_save(**kwargs):
+        saved.append(kwargs)
+        return {"success": True, "id": 202}
+
+    async def fake_run(**kwargs):
+        record_calls.append(("run", kwargs))
+        return {"success": True, "run": {"id": 303}}
+
+    async def fake_event(**kwargs):
+        record_calls.append(("event", kwargs))
+        return {"success": True, "event": {"id": len(record_calls)}}
+
+    async def fake_artifact(**kwargs):
+        record_calls.append(("artifact", kwargs))
+        return {"success": True, "artifact": {"id": 404}}
+
+    async def fake_finish(**kwargs):
+        record_calls.append(("finish", kwargs))
+        return {"success": True, "run": {"id": kwargs["run_id"], "status": kwargs["status"]}}
+
+    def fake_stream(stock_code="", stock_name=""):
+        yield {"type": "delta", "content": "巴菲特报告正文"}
+
+    monkeypatch.setattr(
+        buffett_service,
+        "prepare_buffett_ai_messages",
+        lambda stock_code, stock_name="": {"ok": True, "name": stock_name or stock_code},
+    )
+    monkeypatch.setattr(advisor_agent, "evaluate_buffett_stream", fake_stream)
+    monkeypatch.setattr(history_service, "save_analysis", fake_save)
+    monkeypatch.setattr(record_service, "create_analysis_run", fake_run)
+    monkeypatch.setattr(record_service, "save_analysis_event", fake_event)
+    monkeypatch.setattr(record_service, "save_analysis_artifact", fake_artifact)
+    monkeypatch.setattr(record_service, "finish_analysis_run", fake_finish)
+
+    events = list(buffett_service.iter_buffett_ai_report_events("600519", "贵州茅台"))
+
+    assert events[-1] == {"type": "done"}
+    assert events[0] == {
+        "type": "meta",
+        "run_id": 303,
+        "analysis_type": "buffett",
+        "stock_code": "600519",
+        "stock_name": "贵州茅台",
+    }
+    assert [name for name, _ in record_calls] == ["run", "event", "event", "artifact", "event", "finish"]
+    assert record_calls[0][1]["analysis_type"] == "buffett"
+    assert record_calls[2][1]["event_index"] == 1
+    assert record_calls[3][1] == {
+        "run_id": 303,
+        "title": "贵州茅台 巴菲特评估",
+        "content": "巴菲特报告正文",
+    }
+    assert record_calls[-1][1] == {"run_id": 303, "status": "succeeded", "error_message": None}
+    assert saved == [
+        {
+            "analysis_type": "buffett",
+            "content": "巴菲特报告正文",
+            "stock_code": "600519",
+            "stock_name": "贵州茅台",
+            "title": "贵州茅台 巴菲特评估",
+        }
+    ]
+
+
+def test_agent_history_save_failure_is_logged(monkeypatch, caplog):
+    from app.api import agent_api
+    from app.services import history_service
+
+    async def fake_save(**kwargs):
+        return {"success": False, "error": "db failed"}
+
+    monkeypatch.setattr(history_service, "save_analysis", fake_save)
+
+    agent_api._save_to_history("sentiment", "正文", "600519", "贵州茅台", "标题")
+
+    assert "保存分析历史失败" in caplog.text
+    assert "db failed" in caplog.text
+
+
+def test_record_service_uses_database_clock_for_updated_timestamps(monkeypatch):
+    from app.services import record_service
+
+    sentinel = object()
+    fake_session_row = _FakeConversationSession()
+    fake_run = _FakeAnalysisRun()
+
+    class FakeFunc:
+        @staticmethod
+        def now():
+            return sentinel
+
+    class FakeDb:
+        def add(self, value):
+            self.added = value
+
+        async def get(self, model, key):
+            if model.__name__ == "ConversationSession":
+                return fake_session_row
+            if model.__name__ == "AnalysisRun":
+                return fake_run
+            return None
+
+        async def commit(self):
+            return None
+
+        async def refresh(self, value):
+            if value is fake_run:
+                value.id = 1
+            return None
+
+    monkeypatch.setattr(record_service, "func", FakeFunc, raising=False)
+    monkeypatch.setattr(record_service, "async_session_factory", lambda: _AsyncContext(FakeDb()))
+
+    import asyncio
+
+    asyncio.run(
+        record_service.save_conversation_message(
+            session_id=1,
+            user_id="default",
+            role="user",
+            content="hello",
+        )
+    )
+    asyncio.run(record_service.finish_analysis_run(run_id=1, status="succeeded"))
+
+    assert fake_session_row.updated_at is sentinel
+    assert fake_run.finished_at is sentinel
+
+
 class _Token:
     def __init__(self, text):
         self.text = text
@@ -182,3 +443,33 @@ class _ToolMessage:
     def __init__(self, content):
         self.content = content
         self.content_blocks = [{"type": "text", "text": content}]
+
+
+class _AsyncContext:
+    def __init__(self, value):
+        self.value = value
+
+    async def __aenter__(self):
+        return self.value
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+
+class _FakeConversationSession:
+    updated_at = None
+
+
+class _FakeAnalysisRun:
+    id = 1
+    status = None
+    error_message = None
+    finished_at = None
+
+    def to_dict(self):
+        return {
+            "id": self.id,
+            "status": self.status,
+            "error_message": self.error_message,
+            "finished_at": self.finished_at,
+        }

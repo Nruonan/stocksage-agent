@@ -14,17 +14,40 @@ from app.models.history_models import AnalysisHistory
 
 
 logger = logging.getLogger(__name__)
+_history_event_loop: asyncio.AbstractEventLoop | None = None
+
+
+def set_history_event_loop(loop: asyncio.AbstractEventLoop | None) -> None:
+    """注册后端主事件循环，供同步流式生成器安全调度异步写库。"""
+    global _history_event_loop
+    _history_event_loop = loop
+
+
+def _get_history_event_loop() -> asyncio.AbstractEventLoop | None:
+    if _history_event_loop is None:
+        return None
+    if _history_event_loop.is_closed() or not _history_event_loop.is_running():
+        return None
+    return _history_event_loop
 
 
 def run_async_history_call(coro):
     """在同步流式生成器中执行异步历史服务调用。"""
+    target_loop = _get_history_event_loop()
     try:
-        loop = asyncio.get_running_loop()
+        current_loop = asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(coro)
+        current_loop = None
 
-    if not loop.is_running():
-        return loop.run_until_complete(coro)
+    if target_loop is not None:
+        if current_loop is target_loop:
+            coro.close()
+            raise RuntimeError("不能在后端主事件循环中同步等待历史写库")
+        future = asyncio.run_coroutine_threadsafe(coro, target_loop)
+        return future.result()
+
+    if current_loop is None:
+        return asyncio.run(coro)
 
     box = {}
 
