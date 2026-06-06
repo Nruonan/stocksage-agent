@@ -46,6 +46,7 @@ class Settings:
     # =========================================================================
     DASHSCOPE_API_KEY: str = (os.getenv("DASHSCOPE_API_KEY") or "").strip()
     DASHSCOPE_MODEL: str = os.getenv("DASHSCOPE_MODEL", "qwen-plus")
+    LLM_PROVIDER: str = os.getenv("LLM_PROVIDER", "dashscope-compatible")
     LLM_MODEL_ID: str = os.getenv("LLM_MODEL_ID", "deepseek-chat")
     LLM_API_KEY: str = (os.getenv("LLM_API_KEY") or "").strip()
     LLM_BASE_URL: str = os.getenv("LLM_BASE_URL", "https://api.deepseek.com")
@@ -79,7 +80,10 @@ class Settings:
     # =========================================================================
     # 数据库配置
     # =========================================================================
-    DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./data/stock_analyzer.db")
+    DATABASE_URL: str = os.getenv(
+        "DATABASE_URL",
+        "postgresql+asyncpg://stocksage:stocksage@localhost:5432/stocksage",
+    )
     @property
     def DATA_DIR(self) -> Path:
         """数据目录（exe 模式下在 exe 旁边）"""
@@ -166,8 +170,8 @@ class Settings:
 
     def is_agent_ready(self) -> bool:
         """检查智能体层是否就绪"""
-        dashscope_ready = bool(self.DASHSCOPE_API_KEY and self.DASHSCOPE_API_KEY != "your-api-key-here")
-        compatible_ready = bool(self.LLM_API_KEY and self.LLM_API_KEY != "your-api-key-here")
+        dashscope_ready = bool(self.DASHSCOPE_API_KEY and not self.DASHSCOPE_API_KEY.startswith("your-"))
+        compatible_ready = bool(self.LLM_API_KEY and not self.LLM_API_KEY.startswith("your-"))
         return dashscope_ready or compatible_ready
 
     def is_skills_ready(self) -> bool:

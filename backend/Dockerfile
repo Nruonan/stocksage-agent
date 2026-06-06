@@ -24,7 +24,7 @@ COPY "HelloAgents Optimized/" "/app/HelloAgents Optimized/"
 COPY "skills/" "/app/skills/"
 COPY .env /app/.env
 
-# 创建数据目录（SQLite数据库存储位置）
+# 创建数据目录（仪表盘缓存等本地状态）
 RUN mkdir -p /app/data
 
 # 暴露端口

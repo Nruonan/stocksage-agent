@@ -44,6 +44,7 @@ from app.utils.response import success_response, error_response
 from app.models.database import init_db, close_db
 from app.models.report import AnalysisReport  # noqa: F401 — 确保数据库初始化时创建表
 from app.models.history_models import AnalysisHistory  # noqa: F401 — 确保历史记录表创建
+from app.models.preference import UserPreference  # noqa: F401 — 确保偏好表创建
 
 
 @asynccontextmanager
@@ -132,9 +133,16 @@ async def health_check():
 @app.get("/api/v1/system/config", tags=["系统"])
 async def system_config():
     """获取系统配置（公开信息，不包含密钥）"""
+    llm_config = {
+        "provider": settings.LLM_PROVIDER,
+        "model": settings.LLM_MODEL_ID,
+        "base_url": settings.LLM_BASE_URL,
+    }
     return success_response(
         data={
+            "llm_provider": settings.LLM_PROVIDER,
             "llm_model": settings.LLM_MODEL_ID,
+            "llm_config": llm_config,
             "agent_ready": settings.is_agent_ready(),
             "skills_ready": settings.is_skills_ready(),
             "frontend_port": settings.FRONTEND_PORT,
