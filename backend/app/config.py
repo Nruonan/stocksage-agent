@@ -2,7 +2,7 @@
 智能股票分析助手 — 配置管理模块
 
 集中管理所有配置项，支持从环境变量（.env）加载。
-参考 HelloAgents 框架的配置模式，参数优先级：构造函数参数 > 环境变量 > 默认值
+配置优先级：构造函数参数 > 环境变量 > 默认值
 """
 
 import os
@@ -151,10 +151,6 @@ class Settings:
     @property
     def SKILLS_DIR(self) -> Path:
         return _PROJECT_ROOT / "skills"
-
-    @property
-    def HELLO_AGENTS_DIR(self) -> Path:
-        return _PROJECT_ROOT / "HelloAgents Optimized"
 
     # =========================================================================
     # 验证方法

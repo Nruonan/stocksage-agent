@@ -24,9 +24,8 @@ else:
 
 _backend = _root / "backend"
 _agents = _root / "agents"
-_hello = _root / "HelloAgents Optimized"
 
-for p in [_backend, _root, _agents, _hello]:
+for p in [_backend, _root, _agents]:
     _s = str(p)
     if _s not in sys.path:
         sys.path.insert(0, _s)

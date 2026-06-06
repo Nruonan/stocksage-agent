@@ -6,7 +6,6 @@
 """
 
 import sys
-import os
 import logging
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
@@ -20,6 +19,7 @@ for p in [_AGENTS_DIR, str(_PROJECT_ROOT)]:
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
+from agents.langchain_runtime.llm_factory import create_chat_model
 from agents.text_truncation import truncate_at_natural_boundary
 from app.config import settings
 from app.services import history_service, record_service
@@ -469,27 +469,27 @@ def _truncate_text(s: str, max_len: int) -> str:
     return truncate_at_natural_boundary(s, max_len, "\n\n…（内容过长已截断）")
 
 
-def _ensure_hello_agents_path() -> None:
-    _hello = _PROJECT_ROOT / "HelloAgents Optimized"
-    if str(_hello) not in sys.path:
-        sys.path.insert(0, str(_hello))
-
-
 def make_buffett_llm_client():
-    """构造用于巴菲特长文生成的 LLM 客户端（流式/非流式共用）。"""
-    _ensure_hello_agents_path()
-    from hello_agents.core.llm import HelloAgentsLLM
-
-    buffett_llm_timeout = max(int(settings.LLM_TIMEOUT), 180)
-    return HelloAgentsLLM(
-        model=settings.LLM_MODEL_ID,
-        api_key=settings.LLM_API_KEY,
-        base_url=settings.LLM_BASE_URL or None,
-        provider=os.getenv("LLM_PROVIDER", "auto"),
+    """构造用于巴菲特同步长文生成的 LangChain ChatModel。"""
+    return create_chat_model(
+        streaming=False,
         temperature=0.35,
         max_tokens=6144,
-        timeout=buffett_llm_timeout,
     )
+
+
+def _llm_response_text(response: Any) -> str:
+    """兼容 LangChain AIMessage / str / content blocks 的文本提取。"""
+    content = getattr(response, "content", response)
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict):
+                parts.append(str(item.get("text") or item.get("content") or ""))
+            else:
+                parts.append(str(item))
+        return "".join(parts)
+    return str(content or "")
 
 
 def prepare_buffett_ai_messages(stock_code: str, stock_name: str = "") -> Dict[str, Any]:
@@ -609,7 +609,7 @@ def iter_buffett_ai_report_events(
     stock_name: str = "",
     user_id: str = "default",
 ) -> Iterator[Dict[str, Any]]:
-    """供 NDJSON 流式响应：通过巴菲特评估Agent (ReflectionAgent) 生成报告。"""
+    """供 NDJSON 流式响应：通过 LangChain 巴菲特评估流程生成报告。"""
     code = (stock_code or "").strip()
     requested_name = (stock_name or "").strip()
     title = f"{requested_name or code} 巴菲特评估"
@@ -699,12 +699,7 @@ def generate_buffett_ai_report(stock_code: str, stock_name: str = "") -> dict:
 
     try:
         llm = make_buffett_llm_client()
-        md = llm.invoke(
-            prep["messages"],
-            max_tokens=6144,
-            temperature=0.35,
-        )
-        md = (md or "").strip()
+        md = _llm_response_text(llm.invoke(prep["messages"])).strip()
         if not md:
             result["error"] = "LLM 返回为空，请稍后重试"
             return result

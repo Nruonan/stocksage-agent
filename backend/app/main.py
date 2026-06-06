@@ -26,9 +26,8 @@ if sys.stdout.encoding != 'utf-8':
 _PROJECT_ROOT = Path(__file__).parent.parent.parent
 _BACKEND_DIR = _PROJECT_ROOT / "backend"             # 使 from app.xxx 导入生效
 _AGENTS_DIR = _PROJECT_ROOT / "agents"               # 使 from agents.xxx 导入生效
-_HELLO_DIR = _PROJECT_ROOT / "HelloAgents Optimized"  # 使 from hello_agents 导入生效
 
-for p in [_BACKEND_DIR, _PROJECT_ROOT, _AGENTS_DIR, _HELLO_DIR]:
+for p in [_BACKEND_DIR, _PROJECT_ROOT, _AGENTS_DIR]:
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 

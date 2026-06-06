@@ -157,7 +157,6 @@ def build_exe():
         "--add-data", f"{FRONTEND_DIR / 'dist'}{os.pathsep}frontend/dist",
         "--add-data", f"{PROJECT_ROOT / 'skills'}{os.pathsep}skills",
         "--add-data", f"{PROJECT_ROOT / 'agents'}{os.pathsep}agents",
-        "--add-data", f"{PROJECT_ROOT / 'HelloAgents Optimized' / 'hello_agents'}{os.pathsep}hello_agents",
         "--add-data", f"{BACKEND_DIR}{os.pathsep}backend",
         # 隐藏导入（动态导入的模块）
         "--hidden-import", "app.api.market",
@@ -193,8 +192,6 @@ def build_exe():
         "--hidden-import", "agents.sentiment_agent",
         "--hidden-import", "agents.advisor_agent",
         "--hidden-import", "agents.general_advisor_agent",
-        "--hidden-import", "agents.tools.mx_data_tool",
-        "--hidden-import", "agents.tools.mx_search_tool",
         # 常用依赖
         "--hidden-import", "fastapi",
         "--hidden-import", "uvicorn",

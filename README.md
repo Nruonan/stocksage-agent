@@ -254,8 +254,6 @@ python scripts/build_exe.py
 │           ├── mx_data.py        #       金融数据 → skills/金融数据
 │           └── mx_search.py      #       资讯搜索 → skills/资讯搜索
 │
-├── HelloAgents Optimized/        # 🧩 原项目兼容目录；当前 LangChain 运行内核不依赖
-│
 ├── skills/                       # 🔧 东方财富妙想 Skill（业务 API 直连层）
 │   ├── 金融数据/mx-data
 │   ├── 资讯搜索/mx-search

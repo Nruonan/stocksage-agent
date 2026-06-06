@@ -76,7 +76,7 @@ def test_event_adapter_maps_model_and_tool_events():
     assert "工具" in events[1]["content"]
 
 
-def test_mx_data_tool_requires_query():
+def test_mx_data_query_requires_query():
     from agents.langchain_runtime.tools.mx_data import mx_data_query
 
     assert "不能为空" in mx_data_query("")
@@ -367,6 +367,42 @@ def test_buffett_stream_saves_report_to_history(monkeypatch):
             "title": "贵州茅台 巴菲特评估",
         }
     ]
+
+
+def test_buffett_sync_report_uses_langchain_chat_model(monkeypatch):
+    from app.services import buffett_service
+
+    captured = {}
+
+    class FakeMessage:
+        content = "同步巴菲特报告正文"
+
+    class FakeChatModel:
+        def invoke(self, messages):
+            captured["messages"] = messages
+            return FakeMessage()
+
+    monkeypatch.setattr(
+        buffett_service,
+        "prepare_buffett_ai_messages",
+        lambda stock_code, stock_name="": {
+            "ok": True,
+            "messages": [{"role": "user", "content": f"{stock_name}:{stock_code}"}],
+            "name": stock_name or stock_code,
+        },
+    )
+    monkeypatch.setattr(
+        buffett_service,
+        "create_chat_model",
+        lambda **kwargs: captured.update({"kwargs": kwargs}) or FakeChatModel(),
+        raising=False,
+    )
+
+    result = buffett_service.generate_buffett_ai_report("600519", "贵州茅台")
+
+    assert result == {"success": True, "report_markdown": "同步巴菲特报告正文", "error": None}
+    assert captured["messages"] == [{"role": "user", "content": "贵州茅台:600519"}]
+    assert captured["kwargs"] == {"streaming": False, "temperature": 0.35, "max_tokens": 6144}
 
 
 def test_agent_history_save_failure_is_logged(monkeypatch, caplog):

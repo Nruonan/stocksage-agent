@@ -1,6 +1,6 @@
 # Intelligent Stock Analysis Assistant
 
-An A-share investment analysis tool built on the **HelloAgents multi-agent collaboration framework**, integrating market data, financial analysis, news sentiment, intelligent stock screening, simulated trading, and more to provide data-driven investment decision support.
+An A-share investment analysis tool built on **LangChain + DashScope(Qwen)**, integrating market data, financial analysis, news sentiment, intelligent stock screening, simulated trading, and more to provide data-driven investment decision support.
 
 > ⚠️ **Disclaimer**: All analysis results from this tool are for reference only and **do not constitute investment advice**. Investing involves risk; exercise caution when entering the market.
 
@@ -18,13 +18,13 @@ An A-share investment analysis tool built on the **HelloAgents multi-agent colla
 | 💬 **AI Chat Assistant** | Coordinator Agent parses user intent, auto-dispatches sub-agents, streaming dialogue output | ✅ |
 | 📰 **News & Info** | Financial news search, hot headlines browsing | ✅ |
 | 🔍 **Smart Stock Screener** | Multi-criteria combined screening (market + financial dual dimensions) | ✅ |
-| 🏛️ **Buffett Evaluation** | Value investing framework, ReflectionAgent self-reflection optimized streaming report generation with Markdown download | ✅ |
+| 🏛️ **Buffett Evaluation** | Value investing framework, LangChain reflection workflow, streaming report generation with Markdown download | ✅ |
 | ⭐ **Watchlist** | MX watchlist add/delete/query; "Add to Watchlist" on stock analysis page & screener results; removal requires confirmation | ✅ |
 | 🏠 **Dashboard** | Three-thread parallel warmup (indices/watchlist/hotspots), watchlist uses API-returned price data directly | ✅ |
 | 💰 **Simulated Trading** | Simulated buy/sell/cancel orders, position management, profit curve; order/cancel confirmation dialogs to prevent misoperation | ✅ |
 | 📝 **History Records** | AI Sentiment / AI Data / Buffett / AI Chat four analysis history types stored by day, with view/delete support | ✅ |
 | 💾 **File Cache** | Each stock's data saved as an independent JSON file, no refresh within the day, supports grep keyword search | ✅ |
-| 🧠 **Memory System** | Daily first-start date tracking, daily cutover re-fetches dashboard snapshot; persisted under `data/memory/` (JSON, not HelloAgents MemoryManager); watchlist count changes trigger refresh **when prior watchlist records exist** (frontend still requests watchlist API in real-time) | ✅ |
+| 🧠 **Memory System** | Daily first-start date tracking, daily cutover re-fetches dashboard snapshot; persisted under `data/memory/` JSON; watchlist count changes trigger refresh **when prior watchlist records exist** (frontend still requests watchlist API in real-time) | ✅ |
 | ⚙️ **Preferences** | Personalized investment style, risk preference, and sector preference settings | ✅ |
 | 🐳 **Docker Deployment** | One-click containerized deployment, frontend/backend separation | ✅ |
 | 📦 **exe Packaging** | PyInstaller packaging as standalone exe, no Python/Node.js installation required | ✅ |
@@ -36,10 +36,10 @@ An A-share investment analysis tool built on the **HelloAgents multi-agent colla
 - **Multi-Agent Collaboration**: Uses **Reflection** (Buffett evaluation), **ReAct** (sentiment/data/general advisor), and **coordinator routing**; stock analysis tabs run streaming agents independently; the AI chat assistant dispatches sub-agents on demand. Stock screening, watchlist, and simulated trading use backend services **directly against `skills/`**, not separate agents
 - **AI Chat Assistant**: Single LLM routing decision (`data` / `sentiment` / `advisor` combinations), sub-agents run **non-streaming**, then coordinator consolidates; single-dimension pushes results directly, multi-dimension uses LLM **streaming** to generate a comprehensive reply (with length and word count limits, see `agents/coordinator_agent.py`, `agents/text_truncation.py`)
 - **Streaming AI Analysis**: Sentiment analysis, data analysis, and Buffett evaluation all support NDJSON streaming output with real-time generation display
-- **Buffett Value Investing Framework**: Full value investing analysis system integrated (8 reference documents), ReflectionAgent self-reflection optimizes evaluation reports
+- **Buffett Value Investing Framework**: Full value investing analysis system integrated (8 reference documents), LangChain reflection workflow optimizes evaluation reports
 - **File Cache System**: All data per stock persisted to local files, prioritize cache reads over API calls, supports grep-style keyword search
 - **Personalized Investment Analysis**: User preference storage (risk preference, investment style, sector preference), persisted via `preference_service` and exposed through `/api/v1/preferences`
-- **Full-Stack Integration**: Vue3 frontend + FastAPI backend + HelloAgents agents + East Money MX data, end-to-end self-contained
+- **Full-Stack Integration**: Vue3 frontend + FastAPI backend + LangChain agents + East Money MX data, end-to-end self-contained
 - **Operational Safety**: Dangerous operations like simulated buy/sell and watchlist removal require confirmation dialogs
 
 ---
@@ -51,8 +51,8 @@ An A-share investment analysis tool built on the **HelloAgents multi-agent colla
 | Frontend | Vue3 + Element Plus + ECharts | 3.x / 2.x / 5.x |
 | Backend | FastAPI + Uvicorn | 0.110+ |
 | Database | PostgreSQL (SQLAlchemy + asyncpg) | 16+ |
-| Agents | HelloAgents Optimized | 0.2.9 |
-| LLM | DeepSeek / OpenAI-compatible API | — |
+| Agents | LangChain | 1.x |
+| LLM | DashScope(Qwen) / OpenAI-compatible API | — |
 | Financial Data | East Money MX API | — |
 
 ---
@@ -70,10 +70,15 @@ An A-share investment analysis tool built on the **HelloAgents multi-agent colla
 Copy `.env.example` to `.env` and fill in your keys. **For local dev, keep `BACKEND_PORT=8000`** (must match `frontend/vite.config.js` proxy). For exe builds, use `5174` if needed. Commonly used items are as follows (see `.env.example` comments for full details):
 
 ```env
-# LLM (compatible with HelloAgents)
-LLM_MODEL_ID=deepseek-chat
-LLM_API_KEY=sk-your-deepseek-key
-LLM_BASE_URL=https://api.deepseek.com
+# LLM (LangChain; DashScope preferred)
+DASHSCOPE_API_KEY=your-dashscope-api-key
+DASHSCOPE_MODEL=qwen-plus
+
+# Optional OpenAI-compatible fallback
+LLM_PROVIDER=openai-compatible
+LLM_MODEL_ID=qwen-plus
+LLM_API_KEY=your-compatible-api-key
+LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 # Optional: single request timeout (seconds); backend merges with a longer floor value
 # to prevent premature disconnection during ReAct/chat multi-turn
 # LLM_TIMEOUT=180
@@ -235,14 +240,17 @@ intelligent-stock-analyzer/
 │   ├── sentiment_agent.py          #   Sentiment analysis agent (ReAct + streaming)
 │   ├── data_analysis_agent.py      #   Data analysis agent (ReAct + streaming)
 │   ├── tests/                      #   Agent-layer unit tests
-│   └── tools/                      #   ReAct tool wrappers (for agents above)
-│       ├── mx_data_tool.py         #     Market data → skills/金融数据
-│       └── mx_search_tool.py       #     News search → skills/资讯搜索
-│
-├── HelloAgents Optimized/          # 🧩 Multi-agent framework (StockSage slim build)
-│   └── hello_agents/
-│       ├── core/                   #   LLM, Config, Agent base, ConversationManager, etc.
-│       └── agents/                 #   ReActAgent, ReflectionAgent (used by this app)
+│   └── langchain_runtime/          #   LangChain runtime core
+│       ├── llm_factory.py          #     DashScope-first model factory, OpenAI-compatible fallback
+│       ├── coordinator.py          #     Chat routing, context compression, response aggregation
+│       ├── data_analysis.py        #     AI data analysis
+│       ├── sentiment.py            #     AI sentiment analysis
+│       ├── advisor.py              #     General investment advisor
+│       ├── buffett.py              #     Buffett value investing evaluation
+│       ├── event_adapter.py        #     LangChain stream → NDJSON events
+│       └── tools/                  #     LangChain tool wrappers
+│           ├── mx_data.py          #       Market data → skills/金融数据
+│           └── mx_search.py        #       News search → skills/资讯搜索
 │
 ├── skills/                         # 🔧 East Money MX skills (business API layer)
 │   ├── 金融数据/mx-data
@@ -313,7 +321,7 @@ User-facing streaming output
 User clicks "Generate Buffett Evaluation Report"
     │
     ▼
-advisor_agent (ReflectionAgent)
+LangChain Buffett agent
     │ collects market/financial/sentiment data
     ├── initial analysis → moat / management / margin of safety
     ├── self-reflection → data accuracy / logical consistency
@@ -327,7 +335,7 @@ Streaming final evaluation report + auto-save history
 
 | Capability | Implementation |
 |------------|----------------|
-| AI sentiment / data analysis / chat / Buffett evaluation | `agents/*` + HelloAgents (ReAct / Reflection / coordinator) |
+| AI sentiment / data analysis / chat / Buffett evaluation | `agents/langchain_runtime/*` + LangChain tools / reflection workflow / coordinator |
 | Stock screening / watchlist / simulated trading / market & news queries | `backend/app/services/*` → `skills/*` (MX API) |
 | User preferences | `preference_service` + `/api/v1/preferences` |
 
@@ -343,7 +351,7 @@ When entering individual stock analysis (`/analysis` or `/analysis/:code`, `:cod
 | 📈 Financial Data | Financial indicator cards + company profile + top 10 shareholders | Async loading |
 | 🗣️ AI Sentiment | AI auto-searches news for market sentiment analysis | Streaming output |
 | 📉 AI Data Analysis | AI queries market/financial data to generate reports | Streaming output |
-| 🧠 Buffett Evaluation | ReflectionAgent self-reflection optimized evaluation | Streaming output |
+| 🧠 Buffett Evaluation | LangChain reflection workflow optimized evaluation | Streaming output |
 | 💬 AI Chat Assistant | Free-form conversation, auto-dispatches sub-agents | Streaming output |
 
 Each analysis tab supports viewing history records and downloading reports.

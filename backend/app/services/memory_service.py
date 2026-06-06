@@ -3,7 +3,7 @@
 
 记录每天第一次打开后端的时间日期；跨日或自选股数量变化时触发刷新。
 每天首次启动时三线程并行获取指数、自选、热点资讯，写入 data/memory/dashboard_state.json。
-与 HelloAgents 的 ConversationManager / MemoryManager 无关，本应用对话历史由前端与 PostgreSQL 历史表管理。
+与 LangChain 对话运行状态无关，本应用对话历史由前端与 PostgreSQL 历史表管理。
 """
 
 from __future__ import annotations

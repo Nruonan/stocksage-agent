@@ -20,7 +20,6 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt
 # 复制项目文件
 COPY backend/ /app/backend/
 COPY agents/ /app/agents/
-COPY "HelloAgents Optimized/" "/app/HelloAgents Optimized/"
 COPY "skills/" "/app/skills/"
 COPY .env /app/.env
 
