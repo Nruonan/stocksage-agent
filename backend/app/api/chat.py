@@ -47,6 +47,26 @@ def _make_chat_stream(
         yield json.dumps(err, ensure_ascii=False) + "\n"
 
 
+def _make_general_chat_stream(
+    message: str,
+    history: list,
+    user_id: str,
+    session_id: int | None,
+):
+    """生成通用金融聊天 NDJSON 流式响应。"""
+    try:
+        for event in chat_service.iter_general_chat_stream_events(
+            message=message,
+            history=history,
+            user_id=user_id,
+            session_id=session_id,
+        ):
+            yield json.dumps(event, ensure_ascii=False) + "\n"
+    except Exception as e:
+        err = {"type": "error", "content": f"通用聊天服务错误: {e}", "message": f"通用聊天服务错误: {e}"}
+        yield json.dumps(err, ensure_ascii=False) + "\n"
+
+
 @router.post("/stream")
 async def chat_stream(body: ChatRequest, current_user: User = Depends(get_current_user)):
     """AI对话助手流式接口
@@ -59,6 +79,24 @@ async def chat_stream(body: ChatRequest, current_user: User = Depends(get_curren
             body.message,
             body.stock_code,
             body.stock_name,
+            body.history,
+            current_user_id(current_user),
+            body.session_id,
+        ),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/general/stream")
+async def general_chat_stream(body: ChatRequest, current_user: User = Depends(get_current_user)):
+    """通用金融聊天流式接口。
+
+    不执行股票 Agent 路由，不要求股票代码；用于侧边栏「通用聊天」页面。
+    """
+    return StreamingResponse(
+        _make_general_chat_stream(
+            body.message,
             body.history,
             current_user_id(current_user),
             body.session_id,

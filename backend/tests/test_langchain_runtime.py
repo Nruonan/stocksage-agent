@@ -82,6 +82,114 @@ def test_mx_data_query_requires_query():
     assert "不能为空" in mx_data_query("")
 
 
+def test_tavily_search_query_formats_results(monkeypatch):
+    from datetime import date
+
+    from agents.langchain_runtime.tools import tavily_search
+
+    captured = {}
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "answer": "AI算力需求仍然较强。",
+                "results": [
+                    {
+                        "title": "光模块行业跟踪",
+                        "url": "https://example.test/news/1",
+                        "content": "800G光模块订单增长。",
+                        "score": 0.91,
+                    }
+                ],
+            }
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        captured["json"] = json
+        captured["timeout"] = timeout
+        return FakeResponse()
+
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
+    monkeypatch.setattr(tavily_search.httpx, "post", fake_post)
+    monkeypatch.setattr(tavily_search, "_today_shanghai", lambda: date(2026, 6, 6), raising=False)
+
+    text = tavily_search.tavily_search_query("半导体 光模块 通信 最新景气度")
+
+    assert captured["url"] == "https://api.tavily.com/search"
+    assert captured["headers"]["Authorization"] == "Bearer tvly-test"
+    assert "半导体 光模块 通信 最新景气度" in captured["json"]["query"]
+    assert "2026" in captured["json"]["query"]
+    assert captured["json"]["time_range"] == "month"
+    assert captured["json"]["include_answer"] is True
+    assert "当前日期: 2026-06-06" in text
+    assert "AI算力需求仍然较强" in text
+    assert "光模块行业跟踪" in text
+    assert "https://example.test/news/1" in text
+
+
+def test_tavily_search_query_marks_stale_results(monkeypatch):
+    from datetime import date
+
+    from agents.langchain_runtime.tools import tavily_search
+
+    captured = {}
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "results": [
+                    {
+                        "title": "旧行业资料",
+                        "url": "https://example.test/old",
+                        "content": "2024 年行业回顾。",
+                        "published_date": "2024-05-01",
+                    },
+                    {
+                        "title": "近期行业资料",
+                        "url": "https://example.test/new",
+                        "content": "2026 年 6 月行业更新。",
+                        "published_date": "2026-06-05",
+                    },
+                ],
+            }
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        captured["json"] = json
+        return FakeResponse()
+
+    monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
+    monkeypatch.setattr(tavily_search.httpx, "post", fake_post)
+
+    text = tavily_search.tavily_search_query("今天光模块行业景气度", current_date=date(2026, 6, 6))
+
+    assert captured["json"]["time_range"] == "day"
+    assert "发布时间: 2024-05-01（可能滞后）" in text
+    assert "发布时间: 2026-06-05" in text
+
+
+def test_current_time_tool_returns_shanghai_context(monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from agents.langchain_runtime.tools import current_time
+
+    fixed = datetime(2026, 6, 6, 15, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
+    monkeypatch.setattr(current_time, "_now_shanghai", lambda: fixed)
+
+    text = current_time.current_time_query()
+
+    assert "Asia/Shanghai: 2026-06-06 15:30:00 CST+0800" in text
+    assert "UTC: 2026-06-06 07:30:00 UTC+0000" in text
+    assert "当前日期: 2026-06-06" in text
+
+
 def test_coordinator_merge_falls_back_when_stream_is_empty(monkeypatch):
     from agents.langchain_runtime import coordinator
     from agents.langchain_runtime.llm_factory import LLMSettings
@@ -175,8 +283,254 @@ def test_coordinator_merge_uses_agent_results_when_model_returns_no_text(monkeyp
     assert "advisor text" in text
 
 
+def test_coordinator_general_chat_falls_back_when_stream_is_empty(monkeypatch):
+    from agents.langchain_runtime import coordinator
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1024,
+    )
+    calls = []
+
+    class EmptyStreamingModel:
+        def stream(self, messages):
+            yield _Token("")
+
+    class InvokeModel:
+        def invoke(self, messages):
+            return _Token("通用聊天兜底回答")
+
+    class FakeAgent:
+        def __init__(self, model):
+            self.model = model
+
+        def stream(self, payload, **kwargs):
+            yield _Token("")
+
+        def invoke(self, payload):
+            return self.model.invoke(payload["messages"])
+
+    def fake_create_chat_model(*, streaming=True, settings=None, **kwargs):
+        calls.append(streaming)
+        return EmptyStreamingModel() if streaming else InvokeModel()
+
+    monkeypatch.setattr(coordinator, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(coordinator, "create_chat_model", fake_create_chat_model)
+    monkeypatch.setattr(coordinator, "create_agent", lambda model, **kwargs: FakeAgent(model))
+
+    events = list(coordinator._handle_general("聊聊当前市场风险", [], {}))
+
+    assert calls == [True, False]
+    assert {"type": "delta", "content": "通用聊天兜底回答"} in events
+    assert events[-1]["type"] == "telemetry"
+    assert events[-1]["stage"] == "llm_done"
+
+
+def test_coordinator_general_chat_disables_qwen_thinking(monkeypatch):
+    from agents.langchain_runtime import coordinator
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+    calls = []
+
+    class EmptyStreamingModel:
+        def stream(self, messages):
+            yield _Token("")
+
+    class InvokeModel:
+        def invoke(self, messages):
+            return _Token("通用聊天回答")
+
+    class FakeAgent:
+        def __init__(self, model):
+            self.model = model
+
+        def stream(self, payload, **kwargs):
+            yield _Token("")
+
+        def invoke(self, payload):
+            return self.model.invoke(payload["messages"])
+
+    def fake_create_chat_model(*, streaming=True, settings=None, **kwargs):
+        calls.append({"streaming": streaming, **kwargs})
+        return EmptyStreamingModel() if streaming else InvokeModel()
+
+    monkeypatch.setattr(coordinator, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(coordinator, "create_chat_model", fake_create_chat_model)
+    monkeypatch.setattr(coordinator, "create_agent", lambda model, **kwargs: FakeAgent(model))
+
+    list(coordinator._handle_general("按照我的偏好，半导体光模块通信这些适合我买吗", [], {}))
+
+    assert calls == [
+        {"streaming": True, "extra_body": {"enable_thinking": False}},
+        {"streaming": False, "extra_body": {"enable_thinking": False}},
+    ]
+
+
+def test_coordinator_general_chat_uses_financial_tools(monkeypatch):
+    from agents.langchain_runtime import coordinator
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+    captured = {}
+
+    class FakeAgent:
+        def stream(self, payload, **kwargs):
+            captured["payload"] = payload
+            captured["stream_kwargs"] = kwargs
+            yield {"type": "messages", "data": [_Token("工具增强回答"), {}]}
+
+    def fake_create_agent(*, model, tools, system_prompt, middleware):
+        captured["tool_names"] = [tool.name for tool in tools]
+        captured["system_prompt"] = system_prompt
+        captured["middleware"] = middleware
+        return FakeAgent()
+
+    monkeypatch.setattr(coordinator, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(coordinator, "create_chat_model", lambda **kwargs: object())
+    monkeypatch.setattr(coordinator, "create_agent", fake_create_agent)
+
+    events = list(
+        coordinator._handle_general(
+            "解释一下分散投资",
+            [{"role": "system", "content": "## 用户投资偏好\n- 投资风格: 成长投资"}],
+            {},
+        )
+    )
+
+    assert captured["tool_names"] == ["current_time", "tavily_search", "mx_search", "mx_data"]
+    assert "必须优先基于工具返回的信息" in captured["system_prompt"]
+    assert captured["payload"]["messages"][0]["role"] == "system"
+    assert captured["payload"]["messages"][-1]["content"] == "解释一下分散投资"
+    assert {"type": "delta", "content": "工具增强回答"} in events
+
+
+def test_coordinator_general_chat_prefetches_research_context(monkeypatch):
+    from agents.langchain_runtime import coordinator
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+    captured = {}
+
+    class FakeAgent:
+        def stream(self, payload, **kwargs):
+            captured["payload"] = payload
+            yield {"type": "messages", "data": [_Token("基于工具上下文回答"), {}]}
+
+    monkeypatch.setattr(coordinator, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(coordinator, "create_chat_model", lambda **kwargs: object())
+    monkeypatch.setattr(coordinator, "create_agent", lambda **kwargs: FakeAgent())
+    monkeypatch.setattr(coordinator, "current_time_query", lambda: "当前日期: 2026-06-06")
+    monkeypatch.setattr(coordinator, "tavily_search_query", lambda query: "Tavily: AI算力仍高景气")
+    monkeypatch.setattr(coordinator, "mx_search_query", lambda query: "MX资讯: 光模块订单增长")
+    monkeypatch.setattr(coordinator, "mx_data_query", lambda query: "MX数据: 行情估值数据")
+
+    events = list(coordinator._handle_general("半导体光模块通信这些适合我买吗", [], {}))
+
+    system_messages = [item["content"] for item in captured["payload"]["messages"] if item["role"] == "system"]
+    assert any("## 工具预检上下文" in item for item in system_messages)
+    assert any("当前日期: 2026-06-06" in item for item in system_messages)
+    assert any("Tavily: AI算力仍高景气" in item for item in system_messages)
+    assert any("MX资讯: 光模块订单增长" in item for item in system_messages)
+    assert any(event.get("type") == "status" and "正在调用金融工具" in event.get("content", "") for event in events)
+    assert {"type": "delta", "content": "基于工具上下文回答"} in events
+
+
+def test_coordinator_general_chat_returns_visible_message_when_model_is_empty(monkeypatch):
+    from agents.langchain_runtime import coordinator
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1024,
+    )
+
+    class EmptyStreamingModel:
+        def stream(self, messages):
+            yield _Token("")
+
+    class EmptyInvokeModel:
+        def invoke(self, messages):
+            return _Token("")
+
+    class FakeAgent:
+        def __init__(self, model):
+            self.model = model
+
+        def stream(self, payload, **kwargs):
+            yield _Token("")
+
+        def invoke(self, payload):
+            return self.model.invoke(payload["messages"])
+
+    def fake_create_chat_model(*, streaming=True, settings=None, **kwargs):
+        return EmptyStreamingModel() if streaming else EmptyInvokeModel()
+
+    monkeypatch.setattr(coordinator, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(coordinator, "create_chat_model", fake_create_chat_model)
+    monkeypatch.setattr(coordinator, "create_agent", lambda model, **kwargs: FakeAgent(model))
+
+    events = list(coordinator._handle_general("按我的偏好说说风险", [], {}))
+    text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
+
+    assert "模型本次没有返回有效内容" in text
+
+
+def test_coordinator_general_chat_stream_skips_agent_routing(monkeypatch):
+    from agents.langchain_runtime import coordinator
+
+    def fake_handle_general(message, history, stock_info):
+        yield {"type": "delta", "content": "通用金融回答"}
+
+    def forbidden_select_agents(message, history):
+        raise AssertionError("通用聊天不应进入股票 Agent 路由")
+
+    monkeypatch.setattr(coordinator, "_select_agents", forbidden_select_agents)
+    monkeypatch.setattr(coordinator, "_handle_general", fake_handle_general)
+
+    events = list(coordinator.coordinator_general_chat_stream("请说明当前市场风险", []))
+
+    assert {"type": "delta", "content": "通用金融回答"} in events
+    assert events[-1] == {"type": "done"}
+
+
 def test_chat_stream_loads_database_context_and_saves_chat(monkeypatch):
-    from app.services import chat_service, history_service, record_service
+    from app.services import chat_service, history_service, preference_service, record_service
     import agents.agent_system as agent_system
 
     captured = {}
@@ -207,9 +561,16 @@ def test_chat_stream_loads_database_context_and_saves_chat(monkeypatch):
         captured["conversation_context_kwargs"] = kwargs
         return [{"role": "assistant", "content": "上一轮助手回答"}]
 
+    async def fake_preference_context(db, user_id="default"):
+        captured["preference_user_id"] = user_id
+        return "## 用户投资偏好\n- 风险承受度: 稳健型\n- 投资风格: 价值投资"
+
     async def fake_message(**kwargs):
         record_calls.append(("message", kwargs))
         return {"success": True, "message": {"id": len(record_calls)}}
+
+    class FakeDb:
+        pass
 
     class FakeAgentSystem:
         def chat_stream(self, text, history):
@@ -225,6 +586,8 @@ def test_chat_stream_loads_database_context_and_saves_chat(monkeypatch):
     monkeypatch.setattr(record_service, "get_or_create_conversation_session", fake_session)
     monkeypatch.setattr(record_service, "get_recent_conversation_context_messages", fake_conversation_context)
     monkeypatch.setattr(record_service, "save_conversation_message", fake_message)
+    monkeypatch.setattr(preference_service, "get_preference_context", fake_preference_context)
+    monkeypatch.setattr(chat_service, "async_session_factory", lambda: _AsyncContext(FakeDb()), raising=False)
     monkeypatch.setattr(agent_system, "get_agent_system", lambda: FakeAgentSystem())
 
     events = list(
@@ -246,11 +609,16 @@ def test_chat_stream_loads_database_context_and_saves_chat(monkeypatch):
     assert captured["text"] == "[股票: 贵州茅台(600519)] 用户问题"
     assert captured["history"] == [
         {"role": "user", "content": "前端历史"},
+        {
+            "role": "system",
+            "content": "## 用户投资偏好\n- 风险承受度: 稳健型\n- 投资风格: 价值投资",
+        },
         {"role": "assistant", "content": "上一轮助手回答"},
         {"role": "system", "content": "历史上下文: 最近保存的分析"},
     ]
     assert captured["conversation_context_kwargs"] == {"user_id": "default", "session_id": 202}
     assert captured["context_kwargs"]["stock_code"] == "600519"
+    assert captured["preference_user_id"] == "default"
     assert record_calls == [
         (
             "session",

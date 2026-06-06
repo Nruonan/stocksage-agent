@@ -6,6 +6,8 @@ import logging
 from typing import Any, Iterator, List
 
 from app.services import history_service, record_service
+from app.models.database import async_session_factory
+from app.services import preference_service
 
 
 logger = logging.getLogger(__name__)
@@ -18,6 +20,7 @@ def iter_chat_stream_events(
     history: List[Any] | None = None,
     user_id: str = "default",
     session_id: int | None = None,
+    general_chat: bool = False,
 ) -> Iterator[dict]:
     """产出与 POST /api/v1/chat/stream 一致的 NDJSON 事件字典。"""
     from agents.agent_system import get_agent_system
@@ -26,7 +29,7 @@ def iter_chat_stream_events(
     text = message
     code = (stock_code or "").strip()
     name = (stock_name or "").strip()
-    if (code or name).strip():
+    if (code or name).strip() and not general_chat:
         text = f"[股票: {name}({code})] {message}"
 
     session_result = history_service.run_async_history_call(
@@ -56,6 +59,7 @@ def iter_chat_stream_events(
             session_id=active_session_id,
         )
     )
+    preference_context = _load_preference_context(user_id)
     db_context = history_service.run_async_history_call(
         history_service.get_chat_context_messages(user_id=user_id, stock_code=code or None)
     )
@@ -74,12 +78,15 @@ def iter_chat_stream_events(
             logger.warning("保存用户对话消息失败: session=%s error=%s", active_session_id, save_user_result.get("error"))
 
     merged_history = list(history or [])
+    if preference_context:
+        merged_history.append({"role": "system", "content": preference_context})
     merged_history.extend(conversation_context or [])
     merged_history.extend(db_context or [])
 
     assistant_parts: list[str] = []
     summary_parts: list[str] = []
-    for event in asys.chat_stream(text, merged_history):
+    stream = asys.general_chat_stream(text, merged_history) if general_chat else asys.chat_stream(text, merged_history)
+    for event in stream:
         if isinstance(event, dict):
             if event.get("type") == "delta":
                 assistant_parts.append(event.get("content") or event.get("text") or "")
@@ -115,10 +122,41 @@ def iter_chat_stream_events(
             "content": content,
             "stock_code": code or None,
             "stock_name": name or None,
-            "title": f"{name or code or 'AI'} AI 对话",
+            "title": f"{name or code or '通用金融'} AI 对话",
         }
         if user_id != "default":
             save_kwargs["user_id"] = user_id
         history_service.run_async_history_call(
             history_service.save_analysis(**save_kwargs)
         )
+
+
+def iter_general_chat_stream_events(
+    message: str,
+    history: List[Any] | None = None,
+    user_id: str = "default",
+    session_id: int | None = None,
+) -> Iterator[dict]:
+    """通用金融聊天流：独立于股票 Agent 路由。"""
+    yield from iter_chat_stream_events(
+        message=message,
+        stock_code="",
+        stock_name="",
+        history=history,
+        user_id=user_id,
+        session_id=session_id,
+        general_chat=True,
+    )
+
+
+async def _get_preference_context(user_id: str) -> str:
+    async with async_session_factory() as db:
+        return await preference_service.get_preference_context(db, user_id=user_id)
+
+
+def _load_preference_context(user_id: str) -> str:
+    try:
+        return (history_service.run_async_history_call(_get_preference_context(user_id)) or "").strip()
+    except Exception as exc:
+        logger.debug("读取用户偏好上下文失败: user=%s error=%s", user_id, exc)
+        return ""

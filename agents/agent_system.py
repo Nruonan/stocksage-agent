@@ -74,6 +74,14 @@ class AgentSystem:
             agent_system=self,
         )
 
+    def general_chat_stream(self, user_message: str, history: list = None):
+        from agents.langchain_runtime.coordinator import coordinator_general_chat_stream
+
+        yield from coordinator_general_chat_stream(
+            user_message=user_message,
+            history=history or [],
+        )
+
     def is_ready(self) -> bool:
         try:
             from agents.langchain_runtime.llm_factory import resolve_llm_settings

@@ -85,6 +85,7 @@ def create_chat_model(
     max_tokens: int = 4096,
     streaming: bool = True,
     settings: LLMSettings | None = None,
+    extra_body: dict | None = None,
 ):
     """Create a LangChain chat model for DashScope or OpenAI-compatible APIs."""
     settings = settings or resolve_llm_settings(temperature=temperature, max_tokens=max_tokens)
@@ -93,14 +94,18 @@ def create_chat_model(
         from langchain_community.chat_models.tongyi import ChatTongyi
         from pydantic import SecretStr
 
+        model_kwargs = {
+            "temperature": settings.temperature,
+            "max_tokens": settings.max_tokens,
+        }
+        if extra_body:
+            model_kwargs.update(extra_body)
+
         return ChatTongyi(
             model=settings.model,
             api_key=SecretStr(settings.api_key),
             streaming=streaming,
-            model_kwargs={
-                "temperature": settings.temperature,
-                "max_tokens": settings.max_tokens,
-            },
+            model_kwargs=model_kwargs,
         )
 
     from langchain_openai import ChatOpenAI
@@ -113,6 +118,7 @@ def create_chat_model(
         temperature=settings.temperature,
         max_tokens=settings.max_tokens,
         streaming=streaming,
+        extra_body=extra_body,
     )
 
 
