@@ -45,6 +45,7 @@ from app.models.database import init_db, close_db
 from app.models.report import AnalysisReport  # noqa: F401 — 确保数据库初始化时创建表
 from app.models.history_models import AnalysisHistory  # noqa: F401 — 确保历史记录表创建
 from app.models.preference import UserPreference  # noqa: F401 — 确保偏好表创建
+from app.models.user import User  # noqa: F401 — 确保用户表创建
 
 
 @asynccontextmanager
@@ -177,7 +178,9 @@ from app.api.sentiment import router as sentiment_router
 from app.api.data_analysis import router as data_analysis_router
 from app.api.cache_api import router as cache_router
 from app.api.system_browser import router as system_browser_router
+from app.api.auth import router as auth_router
 
+app.include_router(auth_router, prefix="/api/v1")
 app.include_router(preferences_router, prefix="/api/v1")
 app.include_router(market_router, prefix="/api/v1")
 app.include_router(financial_router, prefix="/api/v1")

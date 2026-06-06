@@ -21,6 +21,7 @@ for p in [_AGENTS_DIR, str(_PROJECT_ROOT)]:
 
 from agents.text_truncation import truncate_at_natural_boundary
 from app.config import settings
+from app.services import history_service
 
 
 # ====================================================================
@@ -538,7 +539,11 @@ def prepare_buffett_ai_messages(stock_code: str, stock_name: str = "") -> Dict[s
         return {"ok": False, "error": str(e)}
 
 
-def iter_buffett_ai_report_events(stock_code: str, stock_name: str = "") -> Iterator[Dict[str, Any]]:
+def iter_buffett_ai_report_events(
+    stock_code: str,
+    stock_name: str = "",
+    user_id: str = "default",
+) -> Iterator[Dict[str, Any]]:
     """供 NDJSON 流式响应：通过巴菲特评估Agent (ReflectionAgent) 生成报告。"""
     prep = prepare_buffett_ai_messages(stock_code, stock_name)
     if not prep.get("ok"):
@@ -548,6 +553,7 @@ def iter_buffett_ai_report_events(stock_code: str, stock_name: str = "") -> Iter
     code = (stock_code or "").strip()
     name = prep.get("name") or code
     yield {"type": "meta", "stock_code": code, "stock_name": name}
+    collected_content: list[str] = []
 
     try:
         from agents.advisor_agent import evaluate_buffett_stream
@@ -556,8 +562,24 @@ def iter_buffett_ai_report_events(stock_code: str, stock_name: str = "") -> Iter
             stock_code=code,
             stock_name=name,
         ):
+            if isinstance(event, dict) and event.get("type") == "delta":
+                collected_content.append(str(event.get("content") or event.get("text") or ""))
             yield event
 
+        full_content = "".join(collected_content).strip()
+        if full_content:
+            save_kwargs = {
+                "analysis_type": "buffett",
+                "content": full_content,
+                "stock_code": code or None,
+                "stock_name": name or None,
+                "title": f"{name or code} 巴菲特评估",
+            }
+            if user_id != "default":
+                save_kwargs["user_id"] = user_id
+            history_service.run_async_history_call(
+                history_service.save_analysis(**save_kwargs)
+            )
         yield {"type": "done"}
     except Exception as e:
         yield {"type": "error", "message": str(e)}

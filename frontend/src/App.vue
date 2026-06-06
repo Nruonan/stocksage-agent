@@ -1,6 +1,7 @@
 <template>
   <div id="app-container">
-    <el-container class="main-container">
+    <router-view v-if="isAuthRoute" />
+    <el-container v-else class="main-container">
       <!-- 侧边栏导航 -->
       <el-aside width="176px" class="sidebar">
         <div class="sidebar-logo">
@@ -46,6 +47,9 @@
             <el-button type="primary" circle @click="handleSearch">
               <el-icon><SearchIcon /></el-icon>
             </el-button>
+            <el-divider direction="vertical" />
+            <span class="header-user">{{ auth.user?.username || '用户' }}</span>
+            <el-button text @click="handleLogout">退出</el-button>
           </div>
         </el-header>
 
@@ -71,6 +75,8 @@
 import { ref, computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { prefetchRouteByNavPath } from '@/router/route-loaders.js'
+import { useAuthStore } from '@/store/useAuth'
+import { usePreferencesStore } from '@/store/usePreferences'
 import {
   TrendCharts,
   Odometer,
@@ -94,7 +100,10 @@ const sidebarNav = [
 
 const route = useRoute()
 const router = useRouter()
+const auth = useAuthStore()
+const preferencesStore = usePreferencesStore()
 const searchText = ref('')
+const isAuthRoute = computed(() => !!route.meta.public)
 
 /** 子路由（如 /analysis/600519）仍高亮对应菜单项 */
 const activeMenu = computed(() => {
@@ -111,6 +120,12 @@ function handleSearch() {
   if (searchText.value.trim()) {
     router.push(`/analysis/${searchText.value.trim()}`)
   }
+}
+
+function handleLogout() {
+  auth.logout()
+  preferencesStore.resetState()
+  router.replace('/login')
 }
 </script>
 
@@ -233,6 +248,15 @@ html, body, #app, #app-container {
 
 .header-search {
   width: 280px;
+}
+
+.header-user {
+  max-width: 120px;
+  overflow: hidden;
+  color: #606266;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* 主内容区：flex 子项默认可溢出隐藏，需 min-width:0 + 横向滚动，图表左边才不会被「吃掉」 */

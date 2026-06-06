@@ -5,15 +5,19 @@ Agent分析流式 API — 舆情分析、数据分析流式接口
 """
 
 import json
+import logging
 import threading
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.dependencies.auth import current_user_id, get_current_user
+from app.models.user import User
 from app.services import history_service
 
 router = APIRouter(prefix="/agent", tags=["Agent分析"])
+logger = logging.getLogger(__name__)
 
 
 class AnalysisRequest(BaseModel):
@@ -21,32 +25,32 @@ class AnalysisRequest(BaseModel):
     stock_name: str = Field("", description="股票名称")
 
 
-def _save_to_history(analysis_type, content, stock_code, stock_name, title):
+def _save_to_history(analysis_type, content, stock_code, stock_name, title, user_id="default"):
     """在后台线程中保存分析历史"""
-    import asyncio
-
     try:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        loop.run_until_complete(
-            history_service.save_analysis(
-                analysis_type=analysis_type,
-                content=content,
-                stock_code=stock_code,
-                stock_name=stock_name,
-                title=title,
-            )
+        kwargs = {
+            "analysis_type": analysis_type,
+            "content": content,
+            "stock_code": stock_code,
+            "stock_name": stock_name,
+            "title": title,
+        }
+        if user_id != "default":
+            kwargs["user_id"] = user_id
+        result = history_service.run_async_history_call(
+            history_service.save_analysis(**kwargs)
         )
-        loop.close()
-    except Exception:
-        pass
+        if not result.get("success"):
+            logger.warning("保存分析历史失败: type=%s stock=%s error=%s", analysis_type, stock_code, result.get("error"))
+    except Exception as exc:
+        logger.warning("保存分析历史失败: type=%s stock=%s error=%s", analysis_type, stock_code, exc)
 
 
 def _delta_text(ev: dict) -> str:
     return (ev.get("content") or ev.get("text") or "") if isinstance(ev, dict) else ""
 
 
-def iter_sentiment_analysis_ndjson(stock_code: str, stock_name: str):
+def iter_sentiment_analysis_ndjson(stock_code: str, stock_name: str, user_id: str = "default"):
     """生成舆情分析 NDJSON 行（字符串迭代器，含尾部换行）。"""
     collected_content = []
     try:
@@ -68,6 +72,7 @@ def iter_sentiment_analysis_ndjson(stock_code: str, stock_name: str):
                     stock_code,
                     stock_name,
                     f"{stock_name or stock_code} 舆情分析",
+                    user_id,
                 ),
                 daemon=True,
             ).start()
@@ -75,7 +80,7 @@ def iter_sentiment_analysis_ndjson(stock_code: str, stock_name: str):
         yield json.dumps({"type": "error", "content": f"舆情分析服务错误: {e}"}, ensure_ascii=False) + "\n"
 
 
-def iter_data_analysis_ndjson(stock_code: str, stock_name: str):
+def iter_data_analysis_ndjson(stock_code: str, stock_name: str, user_id: str = "default"):
     """生成数据分析 NDJSON 行。"""
     collected_content = []
     try:
@@ -97,6 +102,7 @@ def iter_data_analysis_ndjson(stock_code: str, stock_name: str):
                     stock_code,
                     stock_name,
                     f"{stock_name or stock_code} 数据分析",
+                    user_id,
                 ),
                 daemon=True,
             ).start()
@@ -105,20 +111,28 @@ def iter_data_analysis_ndjson(stock_code: str, stock_name: str):
 
 
 @router.post("/sentiment/stream")
-async def sentiment_stream(body: AnalysisRequest):
+async def sentiment_stream(body: AnalysisRequest, current_user: User = Depends(get_current_user)):
     """AI舆情分析流式接口（兼容路径）"""
     return StreamingResponse(
-        iter_sentiment_analysis_ndjson(body.stock_code, body.stock_name),
+        iter_sentiment_analysis_ndjson(
+            body.stock_code,
+            body.stock_name,
+            user_id=current_user_id(current_user),
+        ),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 
 @router.post("/data-analysis/stream")
-async def data_analysis_stream(body: AnalysisRequest):
+async def data_analysis_stream(body: AnalysisRequest, current_user: User = Depends(get_current_user)):
     """AI数据分析流式接口（兼容路径）"""
     return StreamingResponse(
-        iter_data_analysis_ndjson(body.stock_code, body.stock_name),
+        iter_data_analysis_ndjson(
+            body.stock_code,
+            body.stock_name,
+            user_id=current_user_id(current_user),
+        ),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

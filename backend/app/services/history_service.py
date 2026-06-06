@@ -2,12 +2,48 @@
 分析历史记录服务 — 管理各类分析报告的历史存储与查询
 """
 
+import asyncio
+import logging
+import threading
 from datetime import date
 from typing import Optional
 
-from sqlalchemy import select, func, delete
+from sqlalchemy import select, func, delete, or_
 from app.models.database import async_session_factory
 from app.models.history_models import AnalysisHistory
+
+
+logger = logging.getLogger(__name__)
+
+
+def run_async_history_call(coro):
+    """在同步流式生成器中执行异步历史服务调用。"""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+
+    if not loop.is_running():
+        return loop.run_until_complete(coro)
+
+    box = {}
+
+    def _runner():
+        new_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(new_loop)
+        try:
+            box["value"] = new_loop.run_until_complete(coro)
+        except Exception as exc:
+            box["error"] = exc
+        finally:
+            new_loop.close()
+
+    thread = threading.Thread(target=_runner)
+    thread.start()
+    thread.join()
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
 
 
 async def save_analysis(
@@ -36,7 +72,82 @@ async def save_analysis(
             await db.refresh(record)
             return {"success": True, "id": record.id}
     except Exception as e:
+        logger.warning("保存分析历史失败: type=%s stock=%s error=%s", analysis_type, stock_code, e)
         return {"success": False, "error": str(e)}
+
+
+async def get_chat_context_messages(
+    user_id: str = "default",
+    stock_code: Optional[str] = None,
+    recent_chat_limit: int = 3,
+    stock_analysis_limit: int = 3,
+    max_chars: int = 4000,
+) -> list[dict]:
+    """读取最近历史记录，压缩为可传给 coordinator 的上下文消息。"""
+    try:
+        records: list[AnalysisHistory] = []
+        seen_ids: set[int] = set()
+        async with async_session_factory() as db:
+            chat_stmt = (
+                select(AnalysisHistory)
+                .where(AnalysisHistory.user_id == user_id, AnalysisHistory.type == "chat")
+                .order_by(AnalysisHistory.created_at.desc())
+                .limit(recent_chat_limit)
+            )
+            chat_result = await db.execute(chat_stmt)
+            for record in chat_result.scalars().all():
+                records.append(record)
+                if record.id is not None:
+                    seen_ids.add(record.id)
+
+            if stock_code:
+                stock_stmt = (
+                    select(AnalysisHistory)
+                    .where(
+                        AnalysisHistory.user_id == user_id,
+                        AnalysisHistory.stock_code == stock_code,
+                        or_(
+                            AnalysisHistory.type == "sentiment",
+                            AnalysisHistory.type == "data_analysis",
+                            AnalysisHistory.type == "buffett",
+                        ),
+                    )
+                    .order_by(AnalysisHistory.created_at.desc())
+                    .limit(stock_analysis_limit)
+                )
+                stock_result = await db.execute(stock_stmt)
+                for record in stock_result.scalars().all():
+                    if record.id is not None and record.id in seen_ids:
+                        continue
+                    records.append(record)
+
+        if not records:
+            return []
+
+        snippets = []
+        per_record_limit = max(300, max_chars // max(1, len(records)))
+        for record in records:
+            title = record.title or record.type
+            stock = ""
+            if record.stock_code:
+                stock = f" | 股票: {record.stock_name or ''}({record.stock_code})"
+            content = _trim_text(record.content or "", per_record_limit)
+            snippets.append(
+                f"- 类型: {record.type} | 标题: {title}{stock} | 时间: {record.created_at}\n{content}"
+            )
+
+        context = "以下是数据库中可用于本轮对话的历史记录摘要，请仅作为上下文参考：\n" + "\n\n".join(snippets)
+        return [{"role": "system", "content": _trim_text(context, max_chars)}]
+    except Exception as e:
+        logger.warning("读取聊天历史上下文失败: stock=%s error=%s", stock_code, e)
+        return []
+
+
+def _trim_text(text: str, limit: int) -> str:
+    raw = text or ""
+    if len(raw) <= limit:
+        return raw
+    return raw[:limit] + "\n…（历史上下文已压缩）"
 
 
 async def get_history_list(
@@ -69,11 +180,16 @@ async def get_history_list(
         return {"success": False, "items": [], "total": 0, "error": str(e)}
 
 
-async def get_history_detail(record_id: int) -> dict:
+async def get_history_detail(record_id: int, user_id: str = "default") -> dict:
     """获取单条历史记录详情"""
     try:
         async with async_session_factory() as db:
-            record = await db.get(AnalysisHistory, record_id)
+            stmt = select(AnalysisHistory).where(
+                AnalysisHistory.id == record_id,
+                AnalysisHistory.user_id == user_id,
+            )
+            result = await db.execute(stmt)
+            record = result.scalar_one_or_none()
             if not record:
                 return {"success": False, "error": "记录不存在"}
             return {"success": True, "record": record.to_dict()}
@@ -81,11 +197,16 @@ async def get_history_detail(record_id: int) -> dict:
         return {"success": False, "error": str(e)}
 
 
-async def delete_history(record_id: int) -> dict:
+async def delete_history(record_id: int, user_id: str = "default") -> dict:
     """删除单条历史记录"""
     try:
         async with async_session_factory() as db:
-            record = await db.get(AnalysisHistory, record_id)
+            stmt = select(AnalysisHistory).where(
+                AnalysisHistory.id == record_id,
+                AnalysisHistory.user_id == user_id,
+            )
+            result = await db.execute(stmt)
+            record = result.scalar_one_or_none()
             if not record:
                 return {"success": False, "error": "记录不存在"}
             await db.delete(record)
@@ -95,12 +216,12 @@ async def delete_history(record_id: int) -> dict:
         return {"success": False, "error": str(e)}
 
 
-async def clear_today_history(analysis_type: Optional[str] = None) -> dict:
+async def clear_today_history(analysis_type: Optional[str] = None, user_id: str = "default") -> dict:
     """清空今日历史记录"""
     try:
         today = date.today().isoformat()
         async with async_session_factory() as db:
-            conditions = [AnalysisHistory.date == today]
+            conditions = [AnalysisHistory.user_id == user_id, AnalysisHistory.date == today]
             if analysis_type:
                 conditions.append(AnalysisHistory.type == analysis_type)
             stmt = delete(AnalysisHistory).where(*conditions)

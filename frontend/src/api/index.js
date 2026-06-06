@@ -1,5 +1,6 @@
 import axios from 'axios'
 import { ElMessage } from 'element-plus'
+import { buildAuthHeaders, clearAuthSession } from '@/utils/auth'
 
 const api = axios.create({
   baseURL: '/api/v1',
@@ -12,6 +13,14 @@ const api = axios.create({
 /** 失败自动重试（指数退避）；可在单次请求上设置 config.skipRetry = true 关闭 */
 const RETRY_MAX = 2
 const RETRY_BASE_DELAY_MS = 600
+
+function redirectToLogin() {
+  clearAuthSession()
+  const current = `${window.location.pathname}${window.location.search}`
+  if (window.location.pathname !== '/login' && window.location.pathname !== '/register') {
+    window.location.href = `/login?redirect=${encodeURIComponent(current)}`
+  }
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -45,6 +54,11 @@ function shouldRetryRequest(error) {
 // 请求拦截器
 api.interceptors.request.use(
   (config) => {
+    const authHeaders = buildAuthHeaders()
+    if (authHeaders.Authorization) {
+      config.headers = config.headers || {}
+      config.headers.Authorization = authHeaders.Authorization
+    }
     return config
   },
   (error) => {
@@ -60,6 +74,10 @@ const MX_QUOTA_WARN_COOLDOWN_MS = 60_000
 api.interceptors.response.use(
   (response) => {
     const body = response.data
+    if (body?.code === 401 && !response.config?.skipAuthRedirect) {
+      redirectToLogin()
+      return Promise.reject(new Error(body.message || '请先登录'))
+    }
     if (body?.code === 0 && body?.meta?.quota_exhausted) {
       const now = Date.now()
       if (now - _lastMxQuotaWarnAt >= MX_QUOTA_WARN_COOLDOWN_MS) {
@@ -71,6 +89,11 @@ api.interceptors.response.use(
   },
   async (error) => {
     if (error.code === 'ERR_CANCELED') {
+      return Promise.reject(error)
+    }
+
+    if (error.response?.status === 401 && !error.config?.skipAuthRedirect) {
+      redirectToLogin()
       return Promise.reject(error)
     }
 
@@ -111,12 +134,17 @@ export function streamRequest(url, body, options = {}) {
   const path = url.startsWith('http')
     ? url
     : `/api/v1${url.startsWith('/') ? url : `/${url}`}`
-  const { headers, ...rest } = options
+  const { headers, skipAuthRedirect, ...rest } = options
   return fetch(path, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
+    headers: buildAuthHeaders({ 'Content-Type': 'application/json', ...headers }),
     body: JSON.stringify(body ?? {}),
     ...rest,
+  }).then((response) => {
+    if (response.status === 401 && !skipAuthRedirect) {
+      redirectToLogin()
+    }
+    return response
   })
 }
 
@@ -135,7 +163,15 @@ export async function fetchWithRetry(url, options = {}, maxRetries = RETRY_MAX) 
   let lastErr
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      return await fetch(url, options)
+      const { skipAuthRedirect, ...fetchOptions } = options
+      const response = await fetch(url, {
+        ...fetchOptions,
+        headers: buildAuthHeaders(options.headers || {}),
+      })
+      if (response.status === 401 && !skipAuthRedirect) {
+        redirectToLogin()
+      }
+      return response
     } catch (e) {
       lastErr = e
       if (attempt < maxRetries) {

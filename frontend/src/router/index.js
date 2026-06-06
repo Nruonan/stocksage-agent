@@ -5,14 +5,28 @@ import {
   loadStockScreenerView,
   loadNewsCenterView,
   loadSimulationView,
+  loadAuthView,
   loaderForPath,
   prefetchRouteChunksIdle,
 } from './route-loaders.js'
+import { useAuthStore } from '@/store/useAuth'
 
 const routes = [
   {
     path: '/',
     redirect: '/dashboard',
+  },
+  {
+    path: '/login',
+    name: 'Login',
+    component: loadAuthView,
+    meta: { title: '登录', public: true },
+  },
+  {
+    path: '/register',
+    name: 'Register',
+    component: loadAuthView,
+    meta: { title: '注册', public: true },
   },
   {
     path: '/dashboard',
@@ -49,6 +63,29 @@ const routes = [
 const router = createRouter({
   history: createWebHistory(),
   routes,
+})
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+  if (auth.token && !auth.initialized) {
+    await auth.fetchMe()
+  }
+
+  if (to.meta.public) {
+    if (auth.isAuthenticated && (to.path === '/login' || to.path === '/register')) {
+      return to.query.redirect?.toString() || '/dashboard'
+    }
+    return true
+  }
+
+  if (!auth.isAuthenticated) {
+    return {
+      path: '/login',
+      query: { redirect: to.fullPath },
+    }
+  }
+
+  return true
 })
 
 router.isReady().then(() => {

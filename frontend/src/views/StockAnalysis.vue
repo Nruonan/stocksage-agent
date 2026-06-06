@@ -1043,7 +1043,7 @@ async function runBuffettAiReportStream() {
       let msg = t || res.statusText
       try {
         const j = JSON.parse(t)
-        if (j.message) msg = j.message
+        if (j.message || j.detail) msg = j.message || j.detail
       } catch {
         /* ignore */
       }

@@ -157,6 +157,7 @@ import NewsDetailDrawer from '@/components/NewsDetailDrawer.vue'
 import {
   WATCHLIST_CHANGED_EVENT,
   DASHBOARD_SNAPSHOT_LS_KEY,
+  dashboardSnapshotStorageKey,
   consumeWatchlistRefreshPending,
 } from '@/utils/watchlist'
 
@@ -193,7 +194,8 @@ const DASHBOARD_CACHE_TTL_MS =
 
 function readDashboardSnapshot() {
   try {
-    const raw = localStorage.getItem(DASHBOARD_SNAPSHOT_LS_KEY)
+    const raw = localStorage.getItem(dashboardSnapshotStorageKey())
+      || localStorage.getItem(DASHBOARD_SNAPSHOT_LS_KEY)
     if (!raw) return null
     const o = JSON.parse(raw)
     if (!o || typeof o.ts !== 'number' || !Array.isArray(o.indices)) return null
@@ -206,7 +208,7 @@ function readDashboardSnapshot() {
 function writeDashboardSnapshot() {
   try {
     localStorage.setItem(
-      DASHBOARD_SNAPSHOT_LS_KEY,
+      dashboardSnapshotStorageKey(),
       JSON.stringify({
         ts: Date.now(),
         indices: indices.value,
@@ -221,7 +223,7 @@ function writeDashboardSnapshot() {
 
 function clearDashboardSnapshot() {
   try {
-    localStorage.removeItem(DASHBOARD_SNAPSHOT_LS_KEY)
+    localStorage.removeItem(dashboardSnapshotStorageKey())
   } catch {
     /* ignore */
   }

@@ -7,10 +7,12 @@
 import asyncio
 import json
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.dependencies.auth import current_user_id, get_current_user
+from app.models.user import User
 from app.services import buffett_service
 from app.utils.response import success_response, error_response
 
@@ -141,14 +143,17 @@ async def generate_ai_buffett_report(body: BuffettEvaluateRequest):
     )
 
 
-def _buffett_ai_report_ndjson_bytes(stock_code: str, stock_name: str):
-    for evt in buffett_service.iter_buffett_ai_report_events(stock_code, stock_name):
+def _buffett_ai_report_ndjson_bytes(stock_code: str, stock_name: str, user_id: str):
+    for evt in buffett_service.iter_buffett_ai_report_events(stock_code, stock_name, user_id=user_id):
         line = json.dumps(evt, ensure_ascii=False) + "\n"
         yield line.encode("utf-8")
 
 
 @router.post("/report/generate-ai/stream")
-async def stream_ai_buffett_report(body: BuffettEvaluateRequest):
+async def stream_ai_buffett_report(
+    body: BuffettEvaluateRequest,
+    current_user: User = Depends(get_current_user),
+):
     """流式生成巴菲特 AI 评估报告（NDJSON：meta → delta → … → done）"""
     if not body.stock_code or len(body.stock_code.strip()) < 4:
         return error_response(code=400, message="请输入有效的股票代码")
@@ -157,6 +162,7 @@ async def stream_ai_buffett_report(body: BuffettEvaluateRequest):
         _buffett_ai_report_ndjson_bytes(
             body.stock_code.strip(),
             (body.stock_name or "").strip(),
+            current_user_id(current_user),
         ),
         media_type="application/x-ndjson",
         headers={
@@ -168,7 +174,10 @@ async def stream_ai_buffett_report(body: BuffettEvaluateRequest):
 
 
 @router.post("/evaluate/stream")
-async def stream_buffett_evaluate(body: BuffettEvaluateRequest):
+async def stream_buffett_evaluate(
+    body: BuffettEvaluateRequest,
+    current_user: User = Depends(get_current_user),
+):
     """实现方案约定路径 POST /api/v1/buffett/evaluate/stream，等价于 report/generate-ai/stream"""
     if not body.stock_code or len(body.stock_code.strip()) < 4:
         return error_response(code=400, message="请输入有效的股票代码")
@@ -177,6 +186,7 @@ async def stream_buffett_evaluate(body: BuffettEvaluateRequest):
         _buffett_ai_report_ndjson_bytes(
             body.stock_code.strip(),
             (body.stock_name or "").strip(),
+            current_user_id(current_user),
         ),
         media_type="application/x-ndjson",
         headers={

@@ -5,8 +5,11 @@
 """
 
 from typing import Optional
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
+
+from app.dependencies.auth import get_current_user
+from app.models.user import User
 from app.services import simulation_service
 from app.utils.response import success_response, error_response
 
@@ -28,7 +31,7 @@ class CancelOrderRequest(BaseModel):
 
 
 @router.get("/portfolio")
-async def get_portfolio():
+async def get_portfolio(current_user: User = Depends(get_current_user)):
     """查询模拟持仓
 
     返回当前模拟账户下所有持仓股票及其盈亏信息。
@@ -47,7 +50,7 @@ async def get_portfolio():
 
 
 @router.get("/funds")
-async def get_funds():
+async def get_funds(current_user: User = Depends(get_current_user)):
     """查询模拟账户资金
 
     返回总资产、可用资金、冻结资金、持仓市值、累计盈亏等信息。
@@ -63,7 +66,7 @@ async def get_funds():
 
 
 @router.get("/orders")
-async def get_orders():
+async def get_orders(current_user: User = Depends(get_current_user)):
     """查询委托记录
 
     返回历史委托订单列表（包含已成交、未成交、已撤销等状态）。
@@ -82,7 +85,7 @@ async def get_orders():
 
 
 @router.post("/order")
-async def place_order(body: PlaceOrderRequest):
+async def place_order(body: PlaceOrderRequest, current_user: User = Depends(get_current_user)):
     """模拟下单（买入/卖出）
 
     提交模拟交易委托，支持限价委托和市价委托。
@@ -117,6 +120,7 @@ async def place_order(body: PlaceOrderRequest):
 async def cancel_order(
     order_id: str,
     stock_code: str = Query(default="", description="股票代码（可选）"),
+    current_user: User = Depends(get_current_user),
 ):
     """撤销指定委托
 
@@ -133,7 +137,7 @@ async def cancel_order(
 
 
 @router.post("/cancel-all")
-async def cancel_all_orders():
+async def cancel_all_orders(current_user: User = Depends(get_current_user)):
     """一键撤单
 
     撤销当前账户下所有未成交的委托订单。

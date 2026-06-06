@@ -58,7 +58,7 @@ export default { name: 'AIAnalysisPanel' }
 <script setup>
 import { ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import api from '@/api'
+import { streamRequest } from '@/api'
 import StreamOutput from './StreamOutput.vue'
 import HistoryDrawer from './HistoryDrawer.vue'
 
@@ -99,14 +99,24 @@ async function startAnalysis() {
   telemetryInfo.value = null
 
   try {
-    const response = await fetch(`/api/v1${props.apiEndpoint}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const response = await streamRequest(
+      props.apiEndpoint,
+      {
         stock_code: props.stockCode,
         stock_name: props.stockName,
-      }),
-    })
+      }
+    )
+    if (!response.ok) {
+      const textBody = await response.text()
+      let message = response.statusText || '请求失败'
+      try {
+        const parsed = JSON.parse(textBody)
+        message = parsed.message || parsed.detail || message
+      } catch {
+        if (textBody) message = textBody
+      }
+      throw new Error(message)
+    }
 
     const reader = response.body.getReader()
     const decoder = new TextDecoder()

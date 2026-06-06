@@ -9,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from pydantic import BaseModel, Field
 from typing import Optional, List
 
+from app.dependencies.auth import current_user_id, get_current_user
 from app.models.database import get_db_session
+from app.models.user import User
 from app.services import preference_service
 from app.utils.response import success_response, error_response
 
@@ -45,11 +47,12 @@ class PreferenceUpdateRequest(BaseModel):
 
 @router.get("/")
 async def get_preferences(
-    user_id: str = "default",
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ):
     """获取用户偏好配置"""
     try:
+        user_id = current_user_id(current_user)
         result = await preference_service.get_preference(db, user_id)
         return success_response(data=result)
     except Exception as e:
@@ -59,11 +62,12 @@ async def get_preferences(
 @router.put("/")
 async def update_preferences(
     request: PreferenceUpdateRequest,
-    user_id: str = "default",
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ):
     """更新用户偏好（支持部分更新，仅传入需要修改的字段）"""
     try:
+        user_id = current_user_id(current_user)
         # 仅提交非None的字段
         update_data = request.model_dump(exclude_none=True)
         if not update_data:
@@ -77,11 +81,12 @@ async def update_preferences(
 
 @router.get("/profile")
 async def get_profile(
-    user_id: str = "default",
+    current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ):
     """获取用户投资画像摘要"""
     try:
+        user_id = current_user_id(current_user)
         result = await preference_service.get_profile_summary(db, user_id)
         return success_response(data=result)
     except Exception as e:

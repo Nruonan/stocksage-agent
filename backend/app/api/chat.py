@@ -4,10 +4,12 @@ AI对话助手 API — 协调者Agent流式对话接口
 
 import json
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.dependencies.auth import current_user_id, get_current_user
+from app.models.user import User
 from app.services import chat_service
 
 router = APIRouter(prefix="/chat", tags=["AI对话助手"])
@@ -20,11 +22,11 @@ class ChatRequest(BaseModel):
     history: list = Field(default_factory=list, description="对话历史")
 
 
-def _make_chat_stream(message: str, stock_code: str, stock_name: str, history: list):
+def _make_chat_stream(message: str, stock_code: str, stock_name: str, history: list, user_id: str):
     """生成NDJSON流式响应"""
     try:
         for event in chat_service.iter_chat_stream_events(
-            message, stock_code, stock_name, history
+            message, stock_code, stock_name, history, user_id=user_id
         ):
             yield json.dumps(event, ensure_ascii=False) + "\n"
     except Exception as e:
@@ -33,14 +35,20 @@ def _make_chat_stream(message: str, stock_code: str, stock_name: str, history: l
 
 
 @router.post("/stream")
-async def chat_stream(body: ChatRequest):
+async def chat_stream(body: ChatRequest, current_user: User = Depends(get_current_user)):
     """AI对话助手流式接口
 
     用户通过对话形式提供需求，协调者Agent解析需求，
     自主调用子Agent并流式输出分析结果。
     """
     return StreamingResponse(
-        _make_chat_stream(body.message, body.stock_code, body.stock_name, body.history),
+        _make_chat_stream(
+            body.message,
+            body.stock_code,
+            body.stock_name,
+            body.history,
+            current_user_id(current_user),
+        ),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

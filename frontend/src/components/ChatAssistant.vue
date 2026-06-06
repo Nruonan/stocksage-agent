@@ -66,6 +66,7 @@ export default { name: 'ChatAssistant' }
 <script setup>
 import { ref, nextTick, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
+import { streamRequest } from '@/api'
 import HistoryDrawer from './HistoryDrawer.vue'
 
 const props = defineProps({
@@ -140,16 +141,26 @@ async function sendMessage() {
   scrollToBottom()
 
   try {
-    const response = await fetch('/api/v1/chat/stream', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+    const response = await streamRequest(
+      '/chat/stream',
+      {
         message: text,
         stock_code: props.stockCode,
         stock_name: props.stockName,
         history: messages.value.slice(0, -1),
-      }),
-    })
+      }
+    )
+    if (!response.ok) {
+      const textBody = await response.text()
+      let message = response.statusText || '请求失败'
+      try {
+        const parsed = JSON.parse(textBody)
+        message = parsed.message || parsed.detail || message
+      } catch {
+        if (textBody) message = textBody
+      }
+      throw new Error(message)
+    }
 
     const reader = response.body.getReader()
     const decoder = new TextDecoder()

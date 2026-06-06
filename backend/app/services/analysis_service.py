@@ -111,7 +111,7 @@ async def generate_analysis_report(
         return result
 
 
-async def get_report(report_id: int) -> dict:
+async def get_report(report_id: int, user_id: str = "default") -> dict:
     """获取指定报告
 
     Args:
@@ -125,7 +125,10 @@ async def get_report(report_id: int) -> dict:
     try:
         async with async_session_factory() as db:
             from sqlalchemy import select
-            stmt = select(AnalysisReport).where(AnalysisReport.id == report_id)
+            stmt = select(AnalysisReport).where(
+                AnalysisReport.id == report_id,
+                AnalysisReport.user_id == user_id,
+            )
             db_result = await db.execute(stmt)
             report = db_result.scalar_one_or_none()
 

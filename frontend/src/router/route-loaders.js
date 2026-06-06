@@ -17,6 +17,9 @@ export function loadNewsCenterView() {
 export function loadSimulationView() {
   return import('@/views/Simulation.vue')
 }
+export function loadAuthView() {
+  return import('@/views/AuthView.vue')
+}
 
 export const ALL_ROUTE_LOADERS = [
   loadDashboardView,
@@ -32,6 +35,7 @@ export function loaderForPath(path) {
   if (path.startsWith('/screener')) return loadStockScreenerView
   if (path.startsWith('/news')) return loadNewsCenterView
   if (path.startsWith('/simulation')) return loadSimulationView
+  if (path.startsWith('/login') || path.startsWith('/register')) return loadAuthView
   return null
 }
 

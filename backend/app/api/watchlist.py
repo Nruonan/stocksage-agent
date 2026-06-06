@@ -4,8 +4,11 @@
 提供自选股查询、添加、删除接口。
 """
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
+
+from app.dependencies.auth import get_current_user
+from app.models.user import User
 from app.services import watchlist_service
 from app.utils.response import success_response, error_response
 
@@ -23,7 +26,7 @@ class WatchlistDeleteRequest(BaseModel):
 
 
 @router.get("/")
-async def get_watchlist():
+async def get_watchlist(current_user: User = Depends(get_current_user)):
     """查询自选股列表
 
     返回当前账户下的所有自选股及其行情数据。
@@ -42,7 +45,7 @@ async def get_watchlist():
 
 
 @router.post("/")
-async def add_watchlist(body: WatchlistAddRequest):
+async def add_watchlist(body: WatchlistAddRequest, current_user: User = Depends(get_current_user)):
     """添加自选股
 
     将指定股票添加到自选股列表。
@@ -60,7 +63,7 @@ async def add_watchlist(body: WatchlistAddRequest):
 
 
 @router.delete("/{stock}")
-async def delete_watchlist(stock: str):
+async def delete_watchlist(stock: str, current_user: User = Depends(get_current_user)):
     """删除自选股
 
     将指定股票从自选股列表中移除。

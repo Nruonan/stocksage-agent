@@ -3,6 +3,7 @@
  */
 import { ElMessage } from 'element-plus'
 import api from '@/api'
+import { scopedStorageKey } from '@/utils/auth'
 
 /** 与 Dashboard.vue 中 localStorage 键一致，便于任意页面加入自选后失效快照 */
 /** v2：快照内含资讯 url 等字段；升级键名使旧版 exe/浏览器缓存一次性失效，避免长期沿用无原文链接的快照 */
@@ -17,9 +18,17 @@ export const WATCHLIST_REFRESH_PENDING_LS_KEY =
 
 export const WATCHLIST_CHANGED_EVENT = 'stock-analyzer-watchlist-changed'
 
+export function dashboardSnapshotStorageKey() {
+  return scopedStorageKey(DASHBOARD_SNAPSHOT_LS_KEY)
+}
+
+export function watchlistRefreshPendingStorageKey() {
+  return scopedStorageKey(WATCHLIST_REFRESH_PENDING_LS_KEY)
+}
+
 function clearDashboardSnapshotGlobal() {
   try {
-    localStorage.removeItem(DASHBOARD_SNAPSHOT_LS_KEY)
+    localStorage.removeItem(dashboardSnapshotStorageKey())
   } catch {
     /* ignore */
   }
@@ -28,7 +37,7 @@ function clearDashboardSnapshotGlobal() {
 /** 标记「进入仪表盘时需刷新自选」；由 consumeWatchlistRefreshPending 读后清除 */
 export function setWatchlistRefreshPending() {
   try {
-    localStorage.setItem(WATCHLIST_REFRESH_PENDING_LS_KEY, '1')
+    localStorage.setItem(watchlistRefreshPendingStorageKey(), '1')
   } catch {
     /* ignore */
   }
@@ -37,9 +46,10 @@ export function setWatchlistRefreshPending() {
 /** @returns {boolean} 是否曾在其它页加入/变更自选且尚未在仪表盘消费 */
 export function consumeWatchlistRefreshPending() {
   try {
-    const v = localStorage.getItem(WATCHLIST_REFRESH_PENDING_LS_KEY)
+    const key = watchlistRefreshPendingStorageKey()
+    const v = localStorage.getItem(key)
     if (v === '1') {
-      localStorage.removeItem(WATCHLIST_REFRESH_PENDING_LS_KEY)
+      localStorage.removeItem(key)
       return true
     }
   } catch {

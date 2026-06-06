@@ -10,9 +10,14 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import api from '@/api'
+import { scopedStorageKey } from '@/utils/auth'
 
 // 本地存储的key
 const LOCAL_STORAGE_KEY = 'stock_analyzer_preferences'
+
+function scopedCacheKey() {
+  return scopedStorageKey(LOCAL_STORAGE_KEY)
+}
 
 // 默认偏好
 const DEFAULT_PREFERENCES = {
@@ -64,8 +69,10 @@ export const usePreferencesStore = defineStore('preferences', () => {
   function loadLocalCache() {
     try {
       const cached = localStorage.getItem(LOCAL_STORAGE_KEY)
-      if (cached) {
-        preferences.value = { ...DEFAULT_PREFERENCES, ...JSON.parse(cached) }
+      const scoped = localStorage.getItem(scopedCacheKey())
+      const raw = scoped || cached
+      if (raw) {
+        preferences.value = { ...DEFAULT_PREFERENCES, ...JSON.parse(raw) }
       }
     } catch (e) {
       console.warn('读取本地偏好缓存失败:', e)
@@ -75,7 +82,7 @@ export const usePreferencesStore = defineStore('preferences', () => {
   /** 保存到localStorage */
   function saveLocalCache() {
     try {
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(preferences.value))
+      localStorage.setItem(scopedCacheKey(), JSON.stringify(preferences.value))
     } catch (e) {
       console.warn('保存本地偏好缓存失败:', e)
     }
@@ -138,6 +145,13 @@ export const usePreferencesStore = defineStore('preferences', () => {
     return await updatePreferences(DEFAULT_PREFERENCES)
   }
 
+  function resetState() {
+    preferences.value = { ...DEFAULT_PREFERENCES }
+    profile.value = null
+    loading.value = false
+    error.value = null
+  }
+
   return {
     // 状态
     preferences,
@@ -153,6 +167,7 @@ export const usePreferencesStore = defineStore('preferences', () => {
     updatePreferences,
     fetchProfile,
     resetToDefaults,
+    resetState,
     loadLocalCache,
   }
 })
