@@ -209,6 +209,13 @@ function handleChatEvent(event) {
     case 'status':
       currentThinking.value = event.content
       break
+    case 'telemetry':
+      if (event.stage === 'llm_start') {
+        currentThinking.value = `调用模型: ${event.provider}/${event.model}`
+      } else if (event.stage === 'llm_done') {
+        currentThinking.value = `模型完成: ${event.duration_ms || 0}ms`
+      }
+      break
     case 'delta':
       streamingContent.value += event.content || event.text || ''
       break

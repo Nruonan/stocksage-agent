@@ -19,6 +19,7 @@
       :statusText="statusText"
       :emotionalText="emotionalText"
       :metaInfo="metaInfo"
+      :telemetryInfo="telemetryInfo"
       :isStreaming="isStreaming"
       :error="error"
       @save="saveToHistory"
@@ -78,6 +79,7 @@ const content = ref('')
 const statusText = ref('')
 const emotionalText = ref('')
 const metaInfo = ref(null)
+const telemetryInfo = ref(null)
 const error = ref('')
 const historyVisible = ref(false)
 
@@ -94,6 +96,7 @@ async function startAnalysis() {
   emotionalText.value = ''
   error.value = ''
   metaInfo.value = null
+  telemetryInfo.value = null
 
   try {
     const response = await fetch(`/api/v1${props.apiEndpoint}`, {
@@ -139,6 +142,17 @@ function handleEvent(event) {
     case 'meta':
       metaInfo.value = { stock_code: event.stock_code, stock_name: event.stock_name }
       break
+    case 'telemetry':
+      telemetryInfo.value = {
+        provider: event.provider,
+        model: event.model,
+        duration_ms: event.duration_ms,
+        finish_reason: event.finish_reason,
+      }
+      if (event.stage === 'llm_start') {
+        statusText.value = `调用模型: ${event.provider}/${event.model}`
+      }
+      break
     case 'status':
       statusText.value = event.content || event.message || ''
       break
@@ -179,6 +193,7 @@ function clearAnalysis() {
   statusText.value = ''
   error.value = ''
   metaInfo.value = null
+  telemetryInfo.value = null
   started.value = false
 }
 

@@ -10,6 +10,13 @@
       <span v-if="metaInfo.stock_name" class="stock-name">{{ metaInfo.stock_name }}</span>
     </div>
 
+    <div v-if="telemetryInfo" class="telemetry-info">
+      <el-tag size="small" type="success">{{ telemetryInfo.provider }}</el-tag>
+      <span>{{ telemetryInfo.model }}</span>
+      <span v-if="telemetryInfo.duration_ms">{{ telemetryInfo.duration_ms }}ms</span>
+      <span v-if="telemetryInfo.finish_reason">finish: {{ telemetryInfo.finish_reason }}</span>
+    </div>
+
     <div v-if="emotionalText" class="emotional-block">
       {{ emotionalText }}
     </div>
@@ -48,6 +55,7 @@ const props = defineProps({
   statusText: { type: String, default: '' },
   emotionalText: { type: String, default: '' },
   metaInfo: { type: Object, default: null },
+  telemetryInfo: { type: Object, default: null },
   isStreaming: { type: Boolean, default: false },
   error: { type: String, default: '' },
 })
@@ -101,6 +109,15 @@ const renderedContent = computed(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.telemetry-info {
+  margin-bottom: 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #909399;
 }
 
 .stock-name {
