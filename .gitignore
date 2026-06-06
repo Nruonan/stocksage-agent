@@ -30,6 +30,7 @@ skills/巴菲特投资思维/bft.mp4
 # ============================================================================
 tmp/
 temp/
+.superpowers/
 *.log
 *.txt
 !requirements.txt

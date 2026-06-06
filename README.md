@@ -15,17 +15,17 @@
 | 📉 **股票分析体验** | 优先加载行情与图表，财务/概况/股东异步加载 | ✅ |
 | 🗣️ **AI舆情分析** | AI 自动搜索资讯并分析市场舆情，流式输出分析结果 | ✅ |
 | 📉 **AI数据分析** | AI 自动查询行情/财务数据并生成分析报告，流式输出 | ✅ |
-| 💬 **AI对话助手** | 协调者 Agent 解析用户需求，自动调度子 Agent，流式对话输出 | ✅ |
+| 💬 **通用聊天** | 通用金融聊天独立入口，接入用户投资偏好上下文，协调者 Agent 可按需调度子 Agent | ✅ |
 | 📰 **新闻资讯** | 金融资讯搜索、热点快讯浏览 | ✅ |
 | 🔍 **智能选股** | 多条件组合筛选（行情+财务双维度） | ✅ |
 | 🏛️ **巴菲特评估** | 价值投资框架，LangChain 反思流程流式生成报告，支持下载 Markdown | ✅ |
 | ⭐ **自选股** | 妙想自选增/删/查；股票分析页与智能选股结果行「加自选」；移除需二次确认 | ✅ |
 | 🏠 **仪表盘** | 启动三线程并行预热（指数/自选/热点），自选直接使用 API 返回价格数据 | ✅ |
 | 💰 **模拟交易** | 模拟买入/卖出/撤单、持仓管理、收益曲线；下单/卖出二次确认防误触 | ✅ |
-| 📝 **历史记录** | AI舆情/AI数据/巴菲特/AI对话 四种分析历史按天存储，支持查看/删除 | ✅ |
+| 📝 **历史记录** | AI舆情/AI数据/巴菲特/AI对话 四种分析历史按天存储；流式关键事件与最终产物分表记录，支持查看/删除 | ✅ |
 | 💾 **文件缓存** | 每只股票数据存为独立 JSON 文件，当日免刷新，支持 grep 关键词搜索 | ✅ |
 | 🧠 **记忆系统** | 每日首启日期追踪，日切重新拉取仪表盘快照；数据持久化至 `data/memory/`（JSON，非 LangChain checkpointer）；在**已有自选记录**的前提下自选数量变化会触发记忆层刷新（前端仍会实时请求自选接口） | ✅ |
-| ⚙️ **偏好设置** | 投资风格、风险偏好、行业偏好个性化定制 | ✅ |
+| ⚙️ **偏好设置** | 风险承受度、投资风格、投资期限、收益目标、仓位/回撤、通知、界面偏好完整配置 | ✅ |
 | 🐳 **Docker 部署** | 一键容器化部署，前后端分离 | ✅ |
 | 📦 **exe 打包** | PyInstaller 打包为独立 exe，免安装 Python/Node.js | ✅ |
 
@@ -34,12 +34,12 @@
 ## 项目亮点
 
 - **多智能体协作**：采用 LangChain 工具调用（舆情/数据分析/投资顾问）+ 巴菲特式反思流程 + 协调者路由；股票分析页各 Tab 可独立流式跑 Agent，AI 对话助手由协调者按需调度子 Agent。选股、自选股、模拟交易由后端 Service **直连 `skills/`**，不经独立 Agent
-- **AI对话助手**：单次 LLM 结构化路由决策（`data` / `sentiment` / `advisor` 组合），子 Agent **非流式**跑完后由协调者整合；单维度直接推送结果，多维度由 LLM **流式**生成综合答复（含篇幅与字数上限控制，见 `agents/langchain_runtime/coordinator.py`、`agents/text_truncation.py`）
+- **通用聊天助手**：单次 LLM 结构化路由决策（`data` / `sentiment` / `advisor` 组合），自动合并用户投资偏好、会话上下文和分析历史；子 Agent **非流式**跑完后由协调者整合；单维度直接推送结果，多维度由 LLM **流式**生成综合答复（含篇幅与字数上限控制，见 `agents/langchain_runtime/coordinator.py`、`agents/text_truncation.py`）
 - **流式 AI 分析**：舆情分析、数据分析、巴菲特评估均支持 NDJSON 流式输出，实时展示生成过程
 - **巴菲特价值投资框架**：集成完整价值投资分析体系（8份参考文档），LangChain 反思流程可按 `BUFFETT_MAX_REFLECTIONS` 迭代优化评估报告
 - **LangChain 能力内置**：支持 DashScope 优先模型工厂、OpenAI-compatible 兜底、工具适配器、工具错误中间层、上下文压缩 helper、结构化路由 schema 和流式事件适配
 - **文件缓存系统**：每只股票的所有数据持久化到本地文件，优先读缓存再调 API，支持 grep 风格关键词检索
-- **个性化投资分析**：支持用户偏好存储（风险偏好、投资风格、行业偏好），经 `preference_service` 持久化并在 API 层提供上下文
+- **个性化投资分析**：支持用户偏好存储（风险承受度、投资风格、投资期限、收益目标、仓位/回撤、行业偏好等），经 `preference_service` 持久化到 PostgreSQL，并在通用聊天提示词中作为上下文注入
 - **全栈一体化**：Vue3 前端 + FastAPI 后端 + LangChain 智能体 + 东方财富妙想数据，全链路自包含
 - **操作安全防护**：模拟交易下单/卖出、自选股移除等危险操作均需二次确认
 
@@ -201,7 +201,8 @@ python scripts/build_exe.py
 │   │   │   ├── preference_service.py#  用户偏好 CRUD / 上下文
 │   │   │   └── ...               #     market / news / buffett 等
 │   │   ├── models/               #   数据模型
-│   │   │   ├── report.py         #     AnalysisReport
+│   │   │   ├── analysis_run.py   #     AnalysisRun/Event/Artifact（流式任务、关键事件、最终产物）
+│   │   │   ├── report.py         #     AnalysisReport（旧版兼容报告表）
 │   │   │   ├── history_models.py #     分析历史 ORM（PostgreSQL）
 │   │   │   ├── history.py        #     兼容 re-export AnalysisHistory
 │   │   │   ├── memory_models.py  #     MemorySnapshot 等记忆数据结构
@@ -218,6 +219,8 @@ python scripts/build_exe.py
 │   │   │   ├── StockAnalysis.vue #     股票分析（6 Tab）
 │   │   │   ├── StockScreener.vue #     智能选股
 │   │   │   ├── NewsCenter.vue    #     新闻资讯
+│   │   │   ├── GeneralChat.vue   #     通用金融聊天
+│   │   │   ├── PreferenceSettings.vue# 用户偏好设置
 │   │   │   └── Simulation.vue    #     模拟交易（二次确认）
 │   │   ├── components/           #   公共组件
 │   │   │   ├── StreamOutput.vue  #     流式输出通用组件
@@ -276,14 +279,14 @@ python scripts/build_exe.py
 | System | `/api/v1/system` | `GET /health`、`GET /config`（在 `main.py` 注册）；`POST /open-external-url` 由 `system_browser.py` 注册在同前缀下，供 exe 场景唤起本机浏览器打开 http(s) 链接 |
 | Market | `/api/v1/market` | 个股行情、指数、板块 |
 | Financial | `/api/v1/financial` | 财务指标、公司概况、股东 |
-| Analysis | `/api/v1/analysis` | 个股深度报告 `POST /report/{code}`、`GET /report/{report_id}`、列表 `GET /reports` |
+| Analysis | `/api/v1/analysis` | 历史查询兼容层：`POST /report/{code}` 已废弃并返回 410；`GET /report/{report_id}`、`GET /reports` 优先读取分析历史 |
 | News | `/api/v1/news` | 资讯搜索、舆情分析、热点 |
 | Screener | `/api/v1/screener` | 条件选股、筛选条件 |
 | Watchlist | `/api/v1/watchlist` | 自选股增删查 |
 | Simulation | `/api/v1/simulation` | 模拟交易（买卖/撤单/持仓） |
 | Buffett | `/api/v1/buffett` | 巴菲特评估（Reflection / advisor 流式生成，历史类型 `buffett`） |
 | Preferences | `/api/v1/preferences` | 用户投资偏好 CRUD |
-| **Chat** | `/api/v1/chat` | **AI对话助手** NDJSON 流式 `POST /stream` |
+| **Chat** | `/api/v1/chat` | **股票对话** `POST /stream`；**通用金融聊天** `POST /general/stream`，自动接入用户偏好上下文且不走股票 Agent 路由 |
 | **Sentiment** | `/api/v1/sentiment` | **AI 舆情** `POST /analyze/stream`（实现方案约定路径） |
 | **Data analysis** | `/api/v1/data-analysis` | **AI 数据分析** `POST /analyze/stream`（实现方案约定路径） |
 | **Agent（兼容）** | `/api/v1/agent` | 与上语义相同：`POST /sentiment/stream`、`POST /data-analysis/stream` |
@@ -354,7 +357,7 @@ LangChain Buffett agent
 | 🗣️ AI舆情分析 | AI 自动搜索资讯分析市场情绪 | 流式输出 |
 | 📉 AI数据分析 | AI 查询行情/财务并生成报告 | 流式输出 |
 | 🧠 巴菲特评估 | LangChain 反思流程优化评估 | 流式输出 |
-| 💬 AI对话助手 | 自由对话，自动调度子 Agent | 流式输出 |
+| 💬 AI对话助手 | 个股上下文对话，自动调度子 Agent | 流式输出 |
 
 每个分析 Tab 均支持查看历史记录和下载报告。
 
@@ -362,7 +365,7 @@ LangChain Buffett agent
 
 ## 文件缓存系统
 
-所有股票数据自动持久化到 `data/stock_cache/{股票代码}/` 目录：
+所有股票数据自动持久化到 `data/stock_cache/{股票代码}/` 目录。若设置 `DATA_DIR`，则改为 `{DATA_DIR}/stock_cache/{股票代码}/`：
 
 ```
 data/stock_cache/
@@ -380,6 +383,14 @@ data/stock_cache/
 - 未命中时才调用 API 并自动写回文件
 - 支持 `GET /api/v1/cache/search?keyword=贵州茅台` grep 风格关键词检索
 - 服务重启后缓存持久保留
+
+## 数据与记录存储
+
+- 文件缓存：`data/stock_cache/`，每只股票独立目录，每类数据一个 JSON。
+- 记忆系统：`data/memory/dashboard_state.json`，保存每日仪表盘快照（指数/自选/热点）和自选数量。
+- 分析历史：PostgreSQL `analysis_history`，保存 AI 舆情、AI 数据、巴菲特、AI 对话的完整历史内容。
+- 流式任务追踪：PostgreSQL `analysis_runs` 记录一次分析任务，`analysis_events` 只保存 meta/status/thinking/summary/error/done 等关键事件，完整正文保存到 `analysis_artifacts`。
+- 旧版报告表：PostgreSQL `analysis_reports` 仅作兼容查询，当前 `POST /api/v1/analysis/report/{code}` 不再生成新报告。
 
 ---
 
@@ -451,7 +462,6 @@ MIT License
 
 - 感谢 [LangChain](https://www.langchain.com/) 提供的智能体框架
 - 感谢 [DashScope](https://dashscope.console.aliyun.com/) 提供 Qwen 模型服务
-- 感谢原 StockSage / Hello-Agents 项目提供初始代码结构与业务参考
 - 感谢 [Datawhale](https://www.datawhale.cn) 开源学习社区
 - 感谢 [agi-queen](https://github.com/agi-now/buffett-skills/commits?author=agi-queen) 的开源bft-skills
 - 感谢东方财富妙想 API 提供的金融数据服务

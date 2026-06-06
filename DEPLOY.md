@@ -191,6 +191,36 @@ PostgreSQL 数据通过 Docker Volume 持久化：
 - **默认库名**: `stocksage`
 - **默认用户**: `stocksage`
 
+AI 分析记录与最终产物存储在 PostgreSQL：
+
+- `analysis_history`：AI 舆情 / AI 数据 / 巴菲特 / AI 对话的完整历史内容
+- `analysis_runs`：一次流式分析任务的元数据与状态
+- `analysis_events`：仅保存关键过程事件（meta/status/thinking/summary/error/done 等），不保存每个 delta 正文
+- `analysis_artifacts`：保存完整最终产物（通常为 Markdown）
+- `analysis_reports`：旧版报告表，仅用于兼容查询；当前 `POST /api/v1/analysis/report/{code}` 已废弃并返回 410
+
+后端本地文件数据默认写入 `DATA_DIR`，未设置时为容器内 `/app/data`：
+
+- `stock_cache/`：每只股票独立目录，每类数据一个 JSON 文件
+- `memory/dashboard_state.json`：每日仪表盘快照（指数/自选/热点）与自选数量
+
+> 注意：当前 `docker-compose.yml` 默认只持久化 PostgreSQL。若需要在容器重建后保留 `stock_cache` 和 `memory`，请为后端增加 `DATA_DIR` 与数据卷挂载。
+
+示例：
+
+```yaml
+services:
+  backend:
+    environment:
+      - DATA_DIR=/app/data
+    volumes:
+      - backend_data:/app/data
+
+volumes:
+  backend_data:
+    name: stock_analyzer_backend_data
+```
+
 ```bash
 # 查看 Volume
 docker volume ls | grep stock
@@ -236,6 +266,13 @@ dist_exe/
 ├── .env.example             # 配置模板
 └── data/                    # 数据目录（运行时自动使用）
 ```
+
+exe 模式下如果未设置 `DATA_DIR`，数据默认保存在 exe 同级目录的 `data/`：
+
+- `data/stock_cache/`：股票文件缓存
+- `data/memory/dashboard_state.json`：记忆系统仪表盘快照
+
+PostgreSQL 仍由 `DATABASE_URL` 指向的数据库负责，分析历史、流式任务与最终产物不会写入上述 JSON 目录。
 
 ### 4.4 使用方式
 
@@ -283,7 +320,7 @@ BACKEND_PORT=9000
 |--------|--------|------|
 | `DASHSCOPE_API_KEY` | — | **推荐必需** DashScope API 密钥；配置后智能体优先使用 DashScope |
 | `DASHSCOPE_MODEL` | `qwen-plus` | DashScope 模型名称 |
-| `LLM_PROVIDER` | `openai-compatible` | OpenAI-compatible 兜底模式 |
+| `LLM_PROVIDER` | `dashscope-compatible` | LLM Provider，可选 `dashscope-compatible` / `dashscope-native` / `openai-compatible` |
 | `LLM_MODEL_ID` | `qwen-plus` | 兜底 LLM 模型名称 |
 | `LLM_API_KEY` | — | 可选：OpenAI-compatible API 密钥；未配置 DashScope 时使用 |
 | `LLM_BASE_URL` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | OpenAI-compatible 服务地址 |
@@ -298,7 +335,7 @@ BACKEND_PORT=9000
 | `BACKEND_PORT` | **开发 `8000`** / **exe 默认 `5174`** | 未设置环境变量时由 `config.py` 按是否冻结自动选择 |
 | `FRONTEND_PORT` | `5173` | 前端开发端口 |
 | `FRONTEND_DIR` | — | 可选：显式指定已构建的前端 `dist` 目录 |
-| `DATA_DIR` | — | 可选：数据目录；默认 exe 旁或项目根下 `data` |
+| `DATA_DIR` | — | 可选：文件缓存与记忆系统数据目录；默认 exe 旁或项目根下 `data`，Docker 中未挂载卷时为容器内临时数据 |
 | `DATABASE_URL` | `postgresql+asyncpg://stocksage:stocksage@localhost:5432/stocksage` | PostgreSQL 数据库连接；Docker Compose 内部使用 `postgres:5432` |
 | `BUILD_EXE` | — | 打包脚本使用：`1`/`true`/`rebuild` 时强制重建前端 |
 | `REDIS_*` | 见 `.env.example` | **预留**，当前版本未使用（`requirements.txt` 中 redis 已注释） |
@@ -307,8 +344,12 @@ BACKEND_PORT=9000
 
 接口路径补充（与 Swagger 一致）：
 
+- 旧版报告生成：`POST /api/v1/analysis/report/{code}` 已废弃，返回 410；请使用 AI 对话或个股页流式分析
 - AI 舆情流式：`POST /api/v1/sentiment/analyze/stream`（兼容：`POST /api/v1/agent/sentiment/stream`）
 - AI 数据流式：`POST /api/v1/data-analysis/analyze/stream`（兼容：`POST /api/v1/agent/data-analysis/stream`）
+- 股票对话流式：`POST /api/v1/chat/stream`
+- 通用聊天流式：`POST /api/v1/chat/general/stream`，后端会读取 `user_preferences` 并注入到聊天上下文，不走股票 Agent 路由
+- 用户偏好：`GET/PUT /api/v1/preferences/`，投资画像摘要：`GET /api/v1/preferences/profile`
 - exe / 桌面：`POST /api/v1/system/open-external-url` 在本机默认浏览器打开允许的 http(s) 链接
 
 ### 5.2 安全配置（生产环境）
@@ -408,6 +449,15 @@ DATABASE_URL=postgresql+asyncpg://user:password@host:5432/stocksage
 ```
 
 当前依赖已使用 `asyncpg`，无需额外替换数据库驱动。
+
+### Q: 文件缓存和记忆系统的数据存在哪里？
+
+默认在 `DATA_DIR` 下：
+
+- 股票文件缓存：`stock_cache/{股票代码}/quote.json`、`financial.json`、`profile.json`、`holders.json`、`sentiment.json` 等
+- 记忆系统：`memory/dashboard_state.json`
+
+开发模式默认是项目根目录 `data/`；exe 模式默认是 exe 同级目录 `data/`；Docker 中建议显式挂载后端数据卷，否则容器重建可能丢失这些 JSON 文件。
 
 ### Q: 如何扩容至多副本？
 

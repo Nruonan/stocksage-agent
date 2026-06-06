@@ -15,17 +15,17 @@ An A-share investment analysis tool built on **LangChain + DashScope(Qwen)**, in
 | 📉 **Stock Analysis UX** | Prioritize loading quotes and charts; finance/profile/shareholders load asynchronously | ✅ |
 | 🗣️ **AI Sentiment Analysis** | AI auto-searches news and analyzes market sentiment, streaming output | ✅ |
 | 📉 **AI Data Analysis** | AI auto-queries market/financial data and generates analysis reports, streaming output | ✅ |
-| 💬 **AI Chat Assistant** | Coordinator Agent parses user intent, auto-dispatches sub-agents, streaming dialogue output | ✅ |
+| 💬 **General Chat** | Dedicated general finance chat entry, injects user investment preferences, coordinator can dispatch sub-agents as needed | ✅ |
 | 📰 **News & Info** | Financial news search, hot headlines browsing | ✅ |
 | 🔍 **Smart Stock Screener** | Multi-criteria combined screening (market + financial dual dimensions) | ✅ |
 | 🏛️ **Buffett Evaluation** | Value investing framework, LangChain reflection workflow, streaming report generation with Markdown download | ✅ |
 | ⭐ **Watchlist** | MX watchlist add/delete/query; "Add to Watchlist" on stock analysis page & screener results; removal requires confirmation | ✅ |
 | 🏠 **Dashboard** | Three-thread parallel warmup (indices/watchlist/hotspots), watchlist uses API-returned price data directly | ✅ |
 | 💰 **Simulated Trading** | Simulated buy/sell/cancel orders, position management, profit curve; order/cancel confirmation dialogs to prevent misoperation | ✅ |
-| 📝 **History Records** | AI Sentiment / AI Data / Buffett / AI Chat four analysis history types stored by day, with view/delete support | ✅ |
+| 📝 **History Records** | AI Sentiment / AI Data / Buffett / AI Chat histories stored by day; streaming key events and final artifacts are recorded separately, with view/delete support | ✅ |
 | 💾 **File Cache** | Each stock's data saved as an independent JSON file, no refresh within the day, supports grep keyword search | ✅ |
 | 🧠 **Memory System** | Daily first-start date tracking, daily cutover re-fetches dashboard snapshot; persisted under `data/memory/` JSON; watchlist count changes trigger refresh **when prior watchlist records exist** (frontend still requests watchlist API in real-time) | ✅ |
-| ⚙️ **Preferences** | Personalized investment style, risk preference, and sector preference settings | ✅ |
+| ⚙️ **Preferences** | Full preference setup for risk, style, horizon, return target, position/drawdown limits, notifications, and UI settings | ✅ |
 | 🐳 **Docker Deployment** | One-click containerized deployment, frontend/backend separation | ✅ |
 | 📦 **exe Packaging** | PyInstaller packaging as standalone exe, no Python/Node.js installation required | ✅ |
 
@@ -33,12 +33,13 @@ An A-share investment analysis tool built on **LangChain + DashScope(Qwen)**, in
 
 ## Highlights
 
-- **Multi-Agent Collaboration**: Uses **Reflection** (Buffett evaluation), **ReAct** (sentiment/data/general advisor), and **coordinator routing**; stock analysis tabs run streaming agents independently; the AI chat assistant dispatches sub-agents on demand. Stock screening, watchlist, and simulated trading use backend services **directly against `skills/`**, not separate agents
-- **AI Chat Assistant**: Single LLM routing decision (`data` / `sentiment` / `advisor` combinations), sub-agents run **non-streaming**, then coordinator consolidates; single-dimension pushes results directly, multi-dimension uses LLM **streaming** to generate a comprehensive reply (with length and word count limits, see `agents/coordinator_agent.py`, `agents/text_truncation.py`)
+- **Multi-Agent Collaboration**: Uses LangChain tool-calling agents (sentiment/data/advisor), Buffett-style reflection workflow, and coordinator routing; stock analysis tabs run streaming agents independently; the AI chat assistant dispatches sub-agents on demand. Stock screening, watchlist, and simulated trading use backend services **directly against `skills/`**, not separate agents
+- **General Chat Assistant**: Single structured LLM routing decision (`data` / `sentiment` / `advisor` combinations), merges user preferences, session context, and analysis history; sub-agents run **non-streaming**, then coordinator consolidates; single-dimension pushes results directly, multi-dimension uses LLM **streaming** to generate a comprehensive reply (with length and word count limits, see `agents/langchain_runtime/coordinator.py`, `agents/text_truncation.py`)
 - **Streaming AI Analysis**: Sentiment analysis, data analysis, and Buffett evaluation all support NDJSON streaming output with real-time generation display
 - **Buffett Value Investing Framework**: Full value investing analysis system integrated (8 reference documents), LangChain reflection workflow optimizes evaluation reports
+- **LangChain Runtime Built In**: Includes DashScope-first model factory, OpenAI-compatible fallback, tool adapter, tool error middleware, context compression helper, structured routing schema, and streaming event adapter
 - **File Cache System**: All data per stock persisted to local files, prioritize cache reads over API calls, supports grep-style keyword search
-- **Personalized Investment Analysis**: User preference storage (risk preference, investment style, sector preference), persisted via `preference_service` and exposed through `/api/v1/preferences`
+- **Personalized Investment Analysis**: User preferences (risk, style, horizon, return target, position/drawdown limits, sector preferences, etc.) are persisted to PostgreSQL via `preference_service` and injected into general chat prompts
 - **Full-Stack Integration**: Vue3 frontend + FastAPI backend + LangChain agents + East Money MX data, end-to-end self-contained
 - **Operational Safety**: Dangerous operations like simulated buy/sell and watchlist removal require confirmation dialogs
 
@@ -80,7 +81,7 @@ LLM_MODEL_ID=qwen-plus
 LLM_API_KEY=your-compatible-api-key
 LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
 # Optional: single request timeout (seconds); backend merges with a longer floor value
-# to prevent premature disconnection during ReAct/chat multi-turn
+# to prevent premature disconnection during multi-step agent/chat flows
 # LLM_TIMEOUT=180
 
 # Buffett evaluation: optional reflection rounds (see BUFFETT_MAX_REFLECTIONS in .env.example)
@@ -94,7 +95,7 @@ MX_APIKEY=your-mx-apikey
 # If modifying BACKEND_PORT, also update the /api proxy target in frontend/vite.config.js
 ```
 
-> 💡 DeepSeek API: https://platform.deepseek.com  
+> 💡 DashScope API: https://dashscope.console.aliyun.com  
 > 💡 MX API: https://dl.dfcfs.com/m/itc4  
 
 ### Local Development
@@ -200,7 +201,8 @@ intelligent-stock-analyzer/
 │   │   │   ├── preference_service.py#    User preferences CRUD / context
 │   │   │   └── ...                 #     market / news / buffett etc.
 │   │   ├── models/                 #   Data models
-│   │   │   ├── report.py           #     AnalysisReport
+│   │   │   ├── analysis_run.py     #     AnalysisRun/Event/Artifact (streaming tasks, key events, final artifacts)
+│   │   │   ├── report.py           #     AnalysisReport (legacy-compatible report table)
 │   │   │   ├── history_models.py   #     Analysis history ORM (PostgreSQL)
 │   │   │   ├── history.py          #     Compat re-export AnalysisHistory
 │   │   │   ├── memory_models.py    #     MemorySnapshot and other memory data structures
@@ -217,6 +219,8 @@ intelligent-stock-analyzer/
 │   │   │   ├── StockAnalysis.vue   #     Stock analysis (6 tabs)
 │   │   │   ├── StockScreener.vue   #     Smart stock screener
 │   │   │   ├── NewsCenter.vue      #     News center
+│   │   │   ├── GeneralChat.vue     #     General finance chat
+│   │   │   ├── PreferenceSettings.vue#   User preference settings
 │   │   │   └── Simulation.vue      #     Simulated trading (confirmation dialogs)
 │   │   ├── components/             #   Shared components
 │   │   │   ├── StreamOutput.vue    #     Streaming output generic component
@@ -232,13 +236,13 @@ intelligent-stock-analyzer/
 │   └── package.json
 │
 ├── agents/                         # 🤖 Agent layer (AI analysis & chat only)
-│   ├── agent_system.py             #   Unified agent management & streaming dispatch
-│   ├── coordinator_agent.py        #   AI chat assistant (routing LLM + sequential sub-agent calls + integrated streaming)
+│   ├── agent_system.py             #   Unified agent management & streaming dispatch (LangChain facade)
+│   ├── coordinator_agent.py        #   Compat import path, delegates to langchain_runtime
 │   ├── text_truncation.py          #   Coordinator output natural boundary truncation
-│   ├── advisor_agent.py            #   Buffett evaluation agent (Reflection + streaming)
-│   ├── general_advisor_agent.py    #   General investment advisor agent (ReAct)
-│   ├── sentiment_agent.py          #   Sentiment analysis agent (ReAct + streaming)
-│   ├── data_analysis_agent.py      #   Data analysis agent (ReAct + streaming)
+│   ├── advisor_agent.py            #   Compat import path, delegates to langchain_runtime
+│   ├── general_advisor_agent.py    #   Compat import path, delegates to langchain_runtime
+│   ├── sentiment_agent.py          #   Compat import path, delegates to langchain_runtime
+│   ├── data_analysis_agent.py      #   Compat import path, delegates to langchain_runtime
 │   ├── tests/                      #   Agent-layer unit tests
 │   └── langchain_runtime/          #   LangChain runtime core
 │       ├── llm_factory.py          #     DashScope-first model factory, OpenAI-compatible fallback
@@ -274,14 +278,14 @@ intelligent-stock-analyzer/
 | System | `/api/v1/system` | `GET /health`, `GET /config` (registered in `main.py`); `POST /open-external-url` registered by `system_browser.py` under the same prefix, for exe scenarios to open http(s) links in the native browser |
 | Market | `/api/v1/market` | Individual stock quotes, indices, sectors |
 | Financial | `/api/v1/financial` | Financial indicators, company profile, shareholders |
-| Analysis | `/api/v1/analysis` | In-depth stock report `POST /report/{code}`, `GET /report/{report_id}`, list `GET /reports` |
+| Analysis | `/api/v1/analysis` | History-query compatibility layer: `POST /report/{code}` is deprecated and returns 410; `GET /report/{report_id}` and `GET /reports` read analysis history first |
 | News | `/api/v1/news` | News search, sentiment analysis, hot topics |
 | Screener | `/api/v1/screener` | Conditional screening, filter criteria |
 | Watchlist | `/api/v1/watchlist` | Watchlist add/delete/query |
 | Simulation | `/api/v1/simulation` | Simulated trading (buy/sell/cancel/positions) |
 | Buffett | `/api/v1/buffett` | Buffett evaluation (Reflection / advisor streaming, history type `buffett`) |
 | Preferences | `/api/v1/preferences` | User investment preferences CRUD |
-| **Chat** | `/api/v1/chat` | **AI chat assistant** NDJSON streaming `POST /stream` |
+| **Chat** | `/api/v1/chat` | **Stock chat** `POST /stream`; **general finance chat** `POST /general/stream`, injecting user preferences without stock-agent routing |
 | **Sentiment** | `/api/v1/sentiment` | **AI sentiment** `POST /analyze/stream` (agreed path) |
 | **Data analysis** | `/api/v1/data-analysis` | **AI data analysis** `POST /analyze/stream` (agreed path) |
 | **Agent (compat)** | `/api/v1/agent` | Semantically same as above: `POST /sentiment/stream`, `POST /data-analysis/stream` |
@@ -352,7 +356,7 @@ When entering individual stock analysis (`/analysis` or `/analysis/:code`, `:cod
 | 🗣️ AI Sentiment | AI auto-searches news for market sentiment analysis | Streaming output |
 | 📉 AI Data Analysis | AI queries market/financial data to generate reports | Streaming output |
 | 🧠 Buffett Evaluation | LangChain reflection workflow optimized evaluation | Streaming output |
-| 💬 AI Chat Assistant | Free-form conversation, auto-dispatches sub-agents | Streaming output |
+| 💬 AI Chat Assistant | Stock-context conversation, auto-dispatches sub-agents | Streaming output |
 
 Each analysis tab supports viewing history records and downloading reports.
 
@@ -360,7 +364,7 @@ Each analysis tab supports viewing history records and downloading reports.
 
 ## File Cache System
 
-All stock data is automatically persisted to the `data/stock_cache/{stock_code}/` directory:
+All stock data is automatically persisted to the `data/stock_cache/{stock_code}/` directory. If `DATA_DIR` is set, the path becomes `{DATA_DIR}/stock_cache/{stock_code}/`:
 
 ```
 data/stock_cache/
@@ -378,6 +382,14 @@ data/stock_cache/
 - API is called only on cache miss, and results are automatically written back
 - Supports `GET /api/v1/cache/search?keyword=Kweichow Moutai` grep-style keyword search
 - Cache persists across service restarts
+
+## Data And Records Storage
+
+- File cache: `data/stock_cache/`, one directory per stock and one JSON file per data type.
+- Memory system: `data/memory/dashboard_state.json`, storing the daily dashboard snapshot (indices/watchlist/hot news) and watchlist count.
+- Analysis history: PostgreSQL `analysis_history`, storing complete AI sentiment, AI data, Buffett, and AI chat history content.
+- Streaming task tracking: PostgreSQL `analysis_runs` records each analysis task, `analysis_events` stores only key meta/status/thinking/summary/error/done events, and complete final content is stored in `analysis_artifacts`.
+- Legacy report table: PostgreSQL `analysis_reports` is only kept for compatibility reads; `POST /api/v1/analysis/report/{code}` no longer generates new reports.
 
 ---
 
@@ -447,7 +459,8 @@ MIT License
 
 ## Acknowledgments
 
-- Thanks to [Hello-Agents](https://github.com/datawhalechina/hello-agents) for the multi-agent framework
+- Thanks to [LangChain](https://www.langchain.com/) for the agent framework
+- Thanks to [DashScope](https://dashscope.console.aliyun.com/) for Qwen model services
 - Thanks to [Datawhale](https://www.datawhale.cn) open-source learning community
 - Thanks to [agi-queen](https://github.com/agi-now/buffett-skills/commits?author=agi-queen) for the open-source bft-skills
 - Thanks to East Money MX API for financial data services
