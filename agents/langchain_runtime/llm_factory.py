@@ -1,4 +1,4 @@
-"""DashScope-first LangChain model factory."""
+"""LangChain model factory with explicit provider selection."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from typing import Optional
 
 
 DASHSCOPE_COMPATIBLE_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+SUPPORTED_PROVIDERS = {"dashscope-native", "dashscope-compatible", "openai-compatible"}
 
 
 @dataclass(frozen=True)
@@ -26,15 +27,25 @@ def resolve_llm_settings(
     temperature: float = 0.3,
     max_tokens: int = 4096,
 ) -> LLMSettings:
-    """Resolve model settings with DashScope taking precedence."""
+    """Resolve model settings from explicit provider configuration."""
+    provider = (os.getenv("LLM_PROVIDER") or "dashscope-compatible").strip().lower()
+    if provider == "dashscope":
+        provider = "dashscope-native"
+    if provider not in SUPPORTED_PROVIDERS:
+        raise RuntimeError(
+            f"LLM_PROVIDER={provider!r} 不支持，可选: {', '.join(sorted(SUPPORTED_PROVIDERS))}"
+        )
+
     dashscope_key = (os.getenv("DASHSCOPE_API_KEY") or "").strip()
     dashscope_model = (os.getenv("DASHSCOPE_MODEL") or "").strip()
-    llm_model = (os.getenv("LLM_MODEL_ID") or "qwen-plus").strip()
+    llm_model = (os.getenv("LLM_MODEL_ID") or "").strip()
     timeout = _int_env("LLM_TIMEOUT", 180)
 
-    if dashscope_key:
+    if provider == "dashscope-native":
+        if _is_missing_or_placeholder(dashscope_key):
+            raise RuntimeError("LLM_PROVIDER=dashscope-native 需要配置有效的 DASHSCOPE_API_KEY")
         return LLMSettings(
-            provider="dashscope",
+            provider=provider,
             model=dashscope_model or llm_model or "qwen-plus",
             api_key=dashscope_key,
             base_url=None,
@@ -43,15 +54,22 @@ def resolve_llm_settings(
             max_tokens=max_tokens,
         )
 
-    provider = (os.getenv("LLM_PROVIDER") or "openai-compatible").strip().lower()
     api_key = (os.getenv("LLM_API_KEY") or "").strip()
-    base_url = (os.getenv("LLM_BASE_URL") or DASHSCOPE_COMPATIBLE_BASE_URL).strip()
+    base_url = (os.getenv("LLM_BASE_URL") or "").strip()
 
-    if not api_key:
-        raise RuntimeError("DASHSCOPE_API_KEY 或 LLM_API_KEY 未配置")
+    if provider == "dashscope-compatible":
+        api_key = api_key or dashscope_key
+        base_url = base_url or DASHSCOPE_COMPATIBLE_BASE_URL
+        llm_model = llm_model or dashscope_model or "qwen-plus"
+
+    if _is_missing_or_placeholder(api_key):
+        key_name = "LLM_API_KEY 或 DASHSCOPE_API_KEY" if provider == "dashscope-compatible" else "LLM_API_KEY"
+        raise RuntimeError(f"LLM_PROVIDER={provider} 需要配置有效的 {key_name}")
+    if not base_url:
+        raise RuntimeError(f"LLM_PROVIDER={provider} 需要配置 LLM_BASE_URL")
 
     return LLMSettings(
-        provider=provider or "openai-compatible",
+        provider=provider,
         model=llm_model or "qwen-plus",
         api_key=api_key,
         base_url=base_url,
@@ -66,11 +84,12 @@ def create_chat_model(
     temperature: float = 0.3,
     max_tokens: int = 4096,
     streaming: bool = True,
+    settings: LLMSettings | None = None,
 ):
     """Create a LangChain chat model for DashScope or OpenAI-compatible APIs."""
-    settings = resolve_llm_settings(temperature=temperature, max_tokens=max_tokens)
+    settings = settings or resolve_llm_settings(temperature=temperature, max_tokens=max_tokens)
 
-    if settings.provider == "dashscope":
+    if settings.provider == "dashscope-native":
         from langchain_community.chat_models.tongyi import ChatTongyi
         from pydantic import SecretStr
 
@@ -106,3 +125,10 @@ def _int_env(name: str, default: int) -> int:
     except ValueError:
         return default
 
+
+def _is_missing_or_placeholder(value: str) -> bool:
+    raw = (value or "").strip()
+    if not raw:
+        return True
+    lowered = raw.lower()
+    return lowered.startswith("your-") or lowered.endswith("-here")

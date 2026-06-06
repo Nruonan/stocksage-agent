@@ -35,14 +35,19 @@ def evaluate_buffett_stream(stock_code: str, stock_name: str = "") -> Iterator[d
     max_reflections = _max_reflections_from_env()
     if max_reflections <= 0:
         try:
-            yield from stream_agent_events(
+            failed = False
+            for event in stream_agent_events(
                 system_prompt=BUFFETT_PROMPT,
                 task=task,
                 tools=[],
                 temperature=0.4,
                 max_tokens=6144,
-            )
-            yield {"type": "done"}
+                operation="buffett.stream",
+            ):
+                failed = failed or event.get("type") == "error"
+                yield event
+            if not failed:
+                yield {"type": "done"}
         except Exception as exc:
             yield {"type": "error", "content": f"分析过程出错: {exc}", "message": f"分析过程出错: {exc}"}
         return
@@ -54,6 +59,7 @@ def evaluate_buffett_stream(stock_code: str, stock_name: str = "") -> Iterator[d
             tools=[],
             temperature=0.4,
             max_tokens=6144,
+            operation="buffett.invoke",
         )
         for idx in range(max_reflections):
             yield {"type": "status", "content": f"正在进行第 {idx + 1} 轮反思审查..."}
@@ -63,6 +69,7 @@ def evaluate_buffett_stream(stock_code: str, stock_name: str = "") -> Iterator[d
                 tools=[],
                 temperature=0.2,
                 max_tokens=2048,
+                operation="buffett.reflect",
             )
             if "无需改进" in feedback:
                 break
@@ -72,6 +79,7 @@ def evaluate_buffett_stream(stock_code: str, stock_name: str = "") -> Iterator[d
                 tools=[],
                 temperature=0.3,
                 max_tokens=6144,
+                operation="buffett.rewrite",
             )
         yield {"type": "delta", "content": report, "text": report}
         yield {"type": "done"}
@@ -105,4 +113,3 @@ def _max_reflections_from_env() -> int:
         return max(0, int((os.getenv("BUFFETT_MAX_REFLECTIONS") or "0").strip()))
     except ValueError:
         return 0
-

@@ -42,6 +42,7 @@ def run_data_analysis(stock_code: str, stock_name: str = "", max_answer_chars: O
             tools=[mx_data_tool],
             temperature=0.2,
             max_tokens=4096,
+            operation="data.invoke",
         )
         return _cap(text, max_answer_chars)
     except Exception as exc:
@@ -53,14 +54,19 @@ def analyze_data_stream(stock_code: str, stock_name: str = "") -> Iterator[dict]
     yield {"type": "meta", "stock_code": stock_code, "stock_name": stock_name}
     yield {"type": "status", "content": f"正在查询 {stock_label} 的行情和财务数据..."}
     try:
-        yield from stream_agent_events(
+        failed = False
+        for event in stream_agent_events(
             system_prompt=DATA_ANALYSIS_PROMPT,
             task=build_data_task(stock_code, stock_name),
             tools=[mx_data_tool],
             temperature=0.2,
             max_tokens=4096,
-        )
-        yield {"type": "done"}
+            operation="data.stream",
+        ):
+            failed = failed or event.get("type") == "error"
+            yield event
+        if not failed:
+            yield {"type": "done"}
     except Exception as exc:
         yield {"type": "error", "content": f"数据分析出错: {exc}"}
 
@@ -69,4 +75,3 @@ def _cap(text: str, max_chars: Optional[int]) -> str:
     if not max_chars or max_chars <= 0 or len(text or "") <= max_chars:
         return text or ""
     return truncate_at_natural_boundary(text, max_chars, "\n\n…（已达字数上限）")
-

@@ -29,10 +29,10 @@ def run_advisor(task: str, max_answer_chars: Optional[int] = None) -> str:
             tools=[],
             temperature=0.3,
             max_tokens=3072,
+            operation="advisor.invoke",
         )
         if max_answer_chars and len(text) > max_answer_chars:
             return truncate_at_natural_boundary(text, max_answer_chars, "\n\n…（已达字数上限）")
         return text
     except Exception as exc:
         return f"[投资分析失败: {exc}]"
-
