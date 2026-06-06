@@ -348,14 +348,15 @@ def test_buffett_stream_saves_report_to_history(monkeypatch):
         "stock_code": "600519",
         "stock_name": "贵州茅台",
     }
-    assert [name for name, _ in record_calls] == ["run", "event", "event", "artifact", "event", "finish"]
+    assert [name for name, _ in record_calls] == ["run", "event", "artifact", "event", "finish"]
     assert record_calls[0][1]["analysis_type"] == "buffett"
-    assert record_calls[2][1]["event_index"] == 1
-    assert record_calls[3][1] == {
+    assert record_calls[1][1]["event"]["type"] == "meta"
+    assert record_calls[2][1] == {
         "run_id": 303,
         "title": "贵州茅台 巴菲特评估",
         "content": "巴菲特报告正文",
     }
+    assert record_calls[3][1]["event"]["type"] == "done"
     assert record_calls[-1][1] == {"run_id": 303, "status": "succeeded", "error_message": None}
     assert saved == [
         {
@@ -381,6 +382,75 @@ def test_agent_history_save_failure_is_logged(monkeypatch, caplog):
 
     assert "保存分析历史失败" in caplog.text
     assert "db failed" in caplog.text
+
+
+def test_agent_stream_skips_delta_events_when_persisting(monkeypatch):
+    from app.api import agent_api
+    from app.services import history_service, record_service
+    import agents.agent_system as agent_system
+
+    record_calls = []
+    saved_history = []
+
+    async def fake_run(**kwargs):
+        record_calls.append(("run", kwargs))
+        return {"success": True, "run": {"id": 505}}
+
+    async def fake_event(**kwargs):
+        record_calls.append(("event", kwargs))
+        return {"success": True, "event": {"id": len(record_calls)}}
+
+    async def fake_artifact(**kwargs):
+        record_calls.append(("artifact", kwargs))
+        return {"success": True, "artifact": {"id": 606}}
+
+    async def fake_finish(**kwargs):
+        record_calls.append(("finish", kwargs))
+        return {"success": True, "run": {"id": kwargs["run_id"], "status": kwargs["status"]}}
+
+    async def fake_save_history(**kwargs):
+        saved_history.append(kwargs)
+        return {"success": True, "id": 707}
+
+    class FakeAgentSystem:
+        def analyze_sentiment_stream(self, stock_code, stock_name):
+            yield {"type": "status", "content": "开始舆情分析"}
+            yield {"type": "delta", "content": "正文片段一"}
+            yield {"type": "delta", "content": "正文片段二"}
+            yield {"type": "summary", "content": "摘要"}
+
+    monkeypatch.setattr(agent_system, "get_agent_system", lambda: FakeAgentSystem())
+    monkeypatch.setattr(record_service, "create_analysis_run", fake_run)
+    monkeypatch.setattr(record_service, "save_analysis_event", fake_event)
+    monkeypatch.setattr(record_service, "save_analysis_artifact", fake_artifact)
+    monkeypatch.setattr(record_service, "finish_analysis_run", fake_finish)
+    monkeypatch.setattr(history_service, "save_analysis", fake_save_history)
+
+    lines = list(agent_api.iter_sentiment_analysis_ndjson("600519", "贵州茅台"))
+
+    assert lines
+    assert [name for name, _ in record_calls] == ["run", "event", "event", "event", "artifact", "finish"]
+    assert [call[1]["event"]["type"] for call in record_calls if call[0] == "event"] == [
+        "meta",
+        "status",
+        "summary",
+    ]
+    assert record_calls[-2][1]["content"] == "正文片段一正文片段二"
+    assert saved_history[0]["content"] == "正文片段一正文片段二"
+
+
+def test_record_service_persists_only_key_analysis_events():
+    from app.services import record_service
+
+    assert record_service.should_persist_analysis_event({"type": "meta"})
+    assert record_service.should_persist_analysis_event({"type": "status"})
+    assert record_service.should_persist_analysis_event({"type": "thinking"})
+    assert record_service.should_persist_analysis_event({"type": "summary"})
+    assert record_service.should_persist_analysis_event({"type": "error"})
+    assert record_service.should_persist_analysis_event({"type": "done"})
+    assert not record_service.should_persist_analysis_event({"type": "delta", "content": "正文片段"})
+    assert not record_service.should_persist_analysis_event({"type": "message", "content": "普通消息"})
+    assert not record_service.should_persist_analysis_event("普通消息")
 
 
 def test_record_service_uses_database_clock_for_updated_timestamps(monkeypatch):

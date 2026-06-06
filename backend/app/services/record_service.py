@@ -20,6 +20,7 @@ from app.models.database import async_session_factory
 
 
 logger = logging.getLogger(__name__)
+PERSISTED_ANALYSIS_EVENT_TYPES = {"meta", "status", "thinking", "summary", "error", "done"}
 
 
 def _json_dumps(value: Any) -> str:
@@ -43,6 +44,14 @@ def event_content(event: Any) -> str:
     if not isinstance(event, dict):
         return str(event)
     return str(event.get("content") or event.get("text") or event.get("message") or "")
+
+
+def should_persist_analysis_event(event: Any) -> bool:
+    """只保存关键过程事件；delta 正文由 analysis_artifacts 保存完整结果。"""
+    if not isinstance(event, dict):
+        return False
+    event_type = str(event.get("type") or "message").strip().lower()
+    return event_type in PERSISTED_ANALYSIS_EVENT_TYPES
 
 
 async def get_or_create_conversation_session(
@@ -178,6 +187,8 @@ async def create_analysis_run(
 async def save_analysis_event(run_id: int, event_index: int, event: dict) -> dict:
     """保存一条分析流式事件。"""
     try:
+        if not should_persist_analysis_event(event):
+            return {"success": True, "skipped": True, "event": None}
         event_type = str(event.get("type") or "message")[:32] if isinstance(event, dict) else "message"
         async with async_session_factory() as db:
             record = AnalysisEvent(

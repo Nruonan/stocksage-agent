@@ -51,6 +51,8 @@ def _start_buffett_run(stock_code: str, stock_name: str, title: str, user_id: st
 def _save_buffett_event(run_id: int | None, event_index: int, event: dict) -> None:
     if run_id is None:
         return
+    if not record_service.should_persist_analysis_event(event):
+        return
     try:
         result = history_service.run_async_history_call(
             record_service.save_analysis_event(run_id=run_id, event_index=event_index, event=event)
