@@ -17,7 +17,7 @@
 - 默认 `DATABASE_URL`：`postgresql+asyncpg://stocksage:stocksage@localhost:5432/stocksage`
 - Docker Compose 中包含 PostgreSQL 服务，并给后端注入 PostgreSQL `DATABASE_URL`
 
-注意：`README.md` 中仍写着 SQLite，但当前代码和 `.env.example` 实际更偏 PostgreSQL。这会导致本地如果没有启动 PostgreSQL 或没有正确配置 `DATABASE_URL`，历史表初始化和写入会失败。
+注意：`README.md`、`.env.example` 与当前代码均指向 PostgreSQL。本地如果没有启动 PostgreSQL 或没有正确配置 `DATABASE_URL`，历史表初始化和写入会失败。
 
 ### 当前已有 ORM 表
 
@@ -423,7 +423,7 @@ class AnalysisArtifact(Base):
 3. 对话上下文读取要有数量和字符数上限。
 4. 同一条助手回答可以同时写入 `conversation_messages` 和 `analysis_history(type=chat)`，前者用于记忆，后者用于现有历史抽屉。
 5. 对 AI 输出要继续保留投资风险免责声明。
-6. 数据库连接应与文档保持一致：如果继续使用 PostgreSQL，README 中不应再写 SQLite；如果要本地 SQLite，则 `DATABASE_URL` 和依赖也要同步。
+6. 数据库连接应与文档保持一致：当前 README、环境模板与代码默认值均应保持 PostgreSQL + `asyncpg`。
 
 ## 建议下一步
 

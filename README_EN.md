@@ -50,7 +50,7 @@ An A-share investment analysis tool built on the **HelloAgents multi-agent colla
 |-------|-----------|---------|
 | Frontend | Vue3 + Element Plus + ECharts | 3.x / 2.x / 5.x |
 | Backend | FastAPI + Uvicorn | 0.110+ |
-| Database | SQLite (SQLAlchemy + aiosqlite) | — |
+| Database | PostgreSQL (SQLAlchemy + asyncpg) | 16+ |
 | Agents | HelloAgents Optimized | 0.2.9 |
 | LLM | DeepSeek / OpenAI-compatible API | — |
 | Financial Data | East Money MX API | — |
@@ -196,7 +196,7 @@ intelligent-stock-analyzer/
 │   │   │   └── ...                 #     market / news / buffett etc.
 │   │   ├── models/                 #   Data models
 │   │   │   ├── report.py           #     AnalysisReport
-│   │   │   ├── history_models.py   #     Analysis history ORM (SQLite)
+│   │   │   ├── history_models.py   #     Analysis history ORM (PostgreSQL)
 │   │   │   ├── history.py          #     Compat re-export AnalysisHistory
 │   │   │   ├── memory_models.py    #     MemorySnapshot and other memory data structures
 │   │   │   └── preference.py       #     UserPreference

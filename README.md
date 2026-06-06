@@ -1,6 +1,6 @@
 # 智能股票分析助手
 
-基于**HelloAgents智能体协作框架**的 A 股投资分析工具，整合行情数据、财务分析、新闻舆情、智能选股、模拟交易等功能，提供数据驱动的投资决策辅助。
+基于 **LangChain + DashScope(Qwen)** 的 A 股投资分析工具，整合行情数据、财务分析、新闻舆情、智能选股、模拟交易等功能，提供数据驱动的投资决策辅助。
 
 > ⚠️ **免责声明**：本工具所有分析结果仅供参考，**不构成任何投资建议**。投资有风险，入市需谨慎。
 
@@ -18,13 +18,13 @@
 | 💬 **AI对话助手** | 协调者 Agent 解析用户需求，自动调度子 Agent，流式对话输出 | ✅ |
 | 📰 **新闻资讯** | 金融资讯搜索、热点快讯浏览 | ✅ |
 | 🔍 **智能选股** | 多条件组合筛选（行情+财务双维度） | ✅ |
-| 🏛️ **巴菲特评估** | 价值投资框架，ReflectionAgent 反思优化流式生成报告，支持下载 Markdown | ✅ |
+| 🏛️ **巴菲特评估** | 价值投资框架，LangChain 反思流程流式生成报告，支持下载 Markdown | ✅ |
 | ⭐ **自选股** | 妙想自选增/删/查；股票分析页与智能选股结果行「加自选」；移除需二次确认 | ✅ |
 | 🏠 **仪表盘** | 启动三线程并行预热（指数/自选/热点），自选直接使用 API 返回价格数据 | ✅ |
 | 💰 **模拟交易** | 模拟买入/卖出/撤单、持仓管理、收益曲线；下单/卖出二次确认防误触 | ✅ |
 | 📝 **历史记录** | AI舆情/AI数据/巴菲特/AI对话 四种分析历史按天存储，支持查看/删除 | ✅ |
 | 💾 **文件缓存** | 每只股票数据存为独立 JSON 文件，当日免刷新，支持 grep 关键词搜索 | ✅ |
-| 🧠 **记忆系统** | 每日首启日期追踪，日切重新拉取仪表盘快照；数据持久化至 `data/memory/`（JSON，非 HelloAgents MemoryManager）；在**已有自选记录**的前提下自选数量变化会触发记忆层刷新（前端仍会实时请求自选接口） | ✅ |
+| 🧠 **记忆系统** | 每日首启日期追踪，日切重新拉取仪表盘快照；数据持久化至 `data/memory/`（JSON，非 LangChain checkpointer）；在**已有自选记录**的前提下自选数量变化会触发记忆层刷新（前端仍会实时请求自选接口） | ✅ |
 | ⚙️ **偏好设置** | 投资风格、风险偏好、行业偏好个性化定制 | ✅ |
 | 🐳 **Docker 部署** | 一键容器化部署，前后端分离 | ✅ |
 | 📦 **exe 打包** | PyInstaller 打包为独立 exe，免安装 Python/Node.js | ✅ |
@@ -33,13 +33,14 @@
 
 ## 项目亮点
 
-- **多智能体协作**：采用 **Reflection**（巴菲特评估）+ **ReAct**（舆情/数据分析/投资顾问）+ **协调者路由**；股票分析页各 Tab 可独立流式跑 Agent，AI 对话助手由协调者按需调度子 Agent。选股、自选股、模拟交易由后端 Service **直连 `skills/`**，不经独立 Agent
-- **AI对话助手**：单次 LLM 路由决策（`data` / `sentiment` / `advisor` 组合），子 Agent **非流式**跑完后由协调者整合；单维度直接推送结果，多维度由 LLM **流式**生成综合答复（含篇幅与字数上限控制，见 `agents/coordinator_agent.py`、`agents/text_truncation.py`）
+- **多智能体协作**：采用 LangChain 工具调用（舆情/数据分析/投资顾问）+ 巴菲特式反思流程 + 协调者路由；股票分析页各 Tab 可独立流式跑 Agent，AI 对话助手由协调者按需调度子 Agent。选股、自选股、模拟交易由后端 Service **直连 `skills/`**，不经独立 Agent
+- **AI对话助手**：单次 LLM 结构化路由决策（`data` / `sentiment` / `advisor` 组合），子 Agent **非流式**跑完后由协调者整合；单维度直接推送结果，多维度由 LLM **流式**生成综合答复（含篇幅与字数上限控制，见 `agents/langchain_runtime/coordinator.py`、`agents/text_truncation.py`）
 - **流式 AI 分析**：舆情分析、数据分析、巴菲特评估均支持 NDJSON 流式输出，实时展示生成过程
-- **巴菲特价值投资框架**：集成完整价值投资分析体系（8份参考文档），ReflectionAgent 自我反思优化评估报告
+- **巴菲特价值投资框架**：集成完整价值投资分析体系（8份参考文档），LangChain 反思流程可按 `BUFFETT_MAX_REFLECTIONS` 迭代优化评估报告
+- **LangChain 能力内置**：支持 DashScope 优先模型工厂、OpenAI-compatible 兜底、工具适配器、工具错误中间层、上下文压缩 helper、结构化路由 schema 和流式事件适配
 - **文件缓存系统**：每只股票的所有数据持久化到本地文件，优先读缓存再调 API，支持 grep 风格关键词检索
 - **个性化投资分析**：支持用户偏好存储（风险偏好、投资风格、行业偏好），经 `preference_service` 持久化并在 API 层提供上下文
-- **全栈一体化**：Vue3 前端 + FastAPI 后端 + HelloAgents 智能体 + 东方财富妙想数据，全链路自包含
+- **全栈一体化**：Vue3 前端 + FastAPI 后端 + LangChain 智能体 + 东方财富妙想数据，全链路自包含
 - **操作安全防护**：模拟交易下单/卖出、自选股移除等危险操作均需二次确认
 
 ---
@@ -50,9 +51,9 @@
 |------|------|------|
 | 前端 | Vue3 + Element Plus + ECharts | 3.x / 2.x / 5.x |
 | 后端 | FastAPI + Uvicorn | 0.110+ |
-| 数据库 | SQLite (SQLAlchemy + aiosqlite) | — |
-| 智能体 | HelloAgents Optimized | 0.2.9 |
-| LLM | DeepSeek / OpenAI 兼容 API | — |
+| 数据库 | PostgreSQL (SQLAlchemy + asyncpg) | 16+ |
+| 智能体 | LangChain | 1.x |
+| LLM | DashScope(Qwen) / OpenAI 兼容 API | — |
 | 金融数据 | 东方财富妙想 API | — |
 
 ---
@@ -70,11 +71,17 @@
 复制 `.env.example` 为 `.env` 并填入密钥。**本地开发请保持 `BACKEND_PORT=8000`**（与 `frontend/vite.config.js` 代理一致）；exe 打包运行可改为 `5174`。常用项如下（完整说明见 `.env.example` 内注释）：
 
 ```env
-# LLM 大模型（与 HelloAgents 兼容）
-LLM_MODEL_ID=deepseek-chat
-LLM_API_KEY=sk-your-deepseek-key
-LLM_BASE_URL=https://api.deepseek.com
-# 可选：单次请求超时（秒）；后端会与更长下限合并，避免 ReAct/对话多轮过早断开
+# LLM 大模型（LangChain；DashScope 优先）
+DASHSCOPE_API_KEY=your-dashscope-api-key
+DASHSCOPE_MODEL=qwen-plus
+
+# 可选：OpenAI-compatible 兜底配置（DashScope 兼容模式或其他兼容服务）
+LLM_PROVIDER=openai-compatible
+LLM_MODEL_ID=qwen-plus
+LLM_API_KEY=your-compatible-api-key
+LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1
+
+# 可选：单次请求超时（秒）；后端会与更长下限合并，避免多轮 Agent 过早断开
 # LLM_TIMEOUT=180
 
 # 巴菲特评估：可选反思轮数（见 .env.example 中 BUFFETT_MAX_REFLECTIONS）
@@ -87,7 +94,7 @@ MX_APIKEY=your-mx-apikey
 # 若修改 BACKEND_PORT，请同步修改 frontend/vite.config.js 中 dev server 对 /api 的 proxy.target
 ```
 
-> 💡 DeepSeek API: https://platform.deepseek.com  
+> 💡 DashScope API: https://dashscope.console.aliyun.com  
 > 💡 妙想 API: https://dl.dfcfs.com/m/itc4  
 
 ### 本地开发启动
@@ -195,7 +202,7 @@ python scripts/build_exe.py
 │   │   │   └── ...               #     market / news / buffett 等
 │   │   ├── models/               #   数据模型
 │   │   │   ├── report.py         #     AnalysisReport
-│   │   │   ├── history_models.py #     分析历史 ORM（SQLite）
+│   │   │   ├── history_models.py #     分析历史 ORM（PostgreSQL）
 │   │   │   ├── history.py        #     兼容 re-export AnalysisHistory
 │   │   │   ├── memory_models.py  #     MemorySnapshot 等记忆数据结构
 │   │   │   └── preference.py     #     UserPreference
@@ -226,22 +233,28 @@ python scripts/build_exe.py
 │   └── package.json
 │
 ├── agents/                       # 🤖 智能体层（仅 AI 分析 / 对话）
-│   ├── agent_system.py           #   统一 Agent 管理与流式调度
-│   ├── coordinator_agent.py      #   AI对话助手（路由 LLM + 子Agent顺序调用 + 整合流式）
-│   ├── text_truncation.py        #   协调者输出自然边界截断
-│   ├── advisor_agent.py          #   巴菲特评估 Agent（Reflection+流式）
-│   ├── general_advisor_agent.py  #   普通投资顾问 Agent（ReAct）
-│   ├── sentiment_agent.py        #   舆情分析 Agent（ReAct + 流式）
-│   ├── data_analysis_agent.py    #   数据分析 Agent（ReAct + 流式）
-│   ├── tests/                    #   智能体层单元测试
-│   └── tools/                    #   ReAct 工具封装（供上述 Agent 使用）
-│       ├── mx_data_tool.py       #     金融数据 → skills/金融数据
-│       └── mx_search_tool.py     #     资讯搜索 → skills/资讯搜索
+│   ├── agent_system.py           #   统一 Agent 管理与流式调度（LangChain 门面）
+│   ├── coordinator_agent.py      #   兼容旧导入路径，委托到 langchain_runtime
+│   ├── text_truncation.py        #   输出自然边界截断
+│   ├── advisor_agent.py          #   兼容旧导入路径，委托到 langchain_runtime
+│   ├── general_advisor_agent.py  #   兼容旧导入路径，委托到 langchain_runtime
+│   ├── sentiment_agent.py        #   兼容旧导入路径，委托到 langchain_runtime
+│   ├── data_analysis_agent.py    #   兼容旧导入路径，委托到 langchain_runtime
+│   └── langchain_runtime/        #   LangChain 实际运行内核
+│       ├── llm_factory.py        #     DashScope 优先模型工厂，OpenAI-compatible 兜底
+│       ├── coordinator.py        #     对话路由、上下文压缩、结果整合
+│       ├── data_analysis.py      #     AI 数据分析
+│       ├── sentiment.py          #     AI 舆情分析
+│       ├── advisor.py            #     普通投资顾问
+│       ├── buffett.py            #     巴菲特价值投资评估
+│       ├── middleware.py         #     工具错误中间层
+│       ├── schemas.py            #     结构化路由 schema
+│       ├── event_adapter.py      #     LangChain stream → NDJSON 事件
+│       └── tools/                #     LangChain 工具封装
+│           ├── mx_data.py        #       金融数据 → skills/金融数据
+│           └── mx_search.py      #       资讯搜索 → skills/资讯搜索
 │
-├── HelloAgents Optimized/        # 🧩 多智能体框架（StockSage 精简版）
-│   └── hello_agents/
-│       ├── core/                 #   LLM、Config、Agent 基类、ConversationManager 等
-│       └── agents/               #   ReActAgent、ReflectionAgent（本应用实际使用）
+├── HelloAgents Optimized/        # 🧩 原项目兼容目录；当前 LangChain 运行内核不依赖
 │
 ├── skills/                       # 🔧 东方财富妙想 Skill（业务 API 直连层）
 │   ├── 金融数据/mx-data
@@ -291,7 +304,7 @@ python scripts/build_exe.py
 用户对话消息
     │
     ▼
-协调者（路由 LLM，单行关键字）
+协调者（路由 LLM，结构化 JSON 输出）
     │ none → 一般对话（协调者 LLM 流式回复，或股票上下文引导）
     │ data / sentiment / advisor 或其组合
     ▼
@@ -303,7 +316,7 @@ python scripts/build_exe.py
     ▼
 面向用户的流式输出
     ├── 仅单一子 Agent → 直接推送该结果（截断至上限）
-    └── 多 Agent → 协调者 LLM stream_invoke 整合为结构化答复
+    └── 多 Agent → 协调者 LLM 流式整合为结构化答复
 ```
 
 ### 巴菲特评估流程
@@ -312,7 +325,7 @@ python scripts/build_exe.py
 用户点击「生成巴菲特评估报告」
     │
     ▼
-advisor_agent (ReflectionAgent)
+LangChain Buffett agent
     │ 收集行情/财务/舆情数据
     ├── 初始分析 → 护城河/管理层/安全边际
     ├── 自我反思 → 数据准确性/逻辑自洽性
@@ -326,7 +339,7 @@ advisor_agent (ReflectionAgent)
 
 | 能力 | 实现路径 |
 |------|----------|
-| AI 舆情 / 数据分析 / 对话 / 巴菲特评估 | `agents/*` + HelloAgents（ReAct / Reflection / 协调者） |
+| AI 舆情 / 数据分析 / 对话 / 巴菲特评估 | `agents/langchain_runtime/*` + LangChain（工具调用 / 反思流程 / 协调者） |
 | 智能选股 / 自选股 / 模拟交易 / 行情资讯查询 | `backend/app/services/*` → `skills/*`（妙想 API） |
 | 用户偏好 | `preference_service` + `/api/v1/preferences` |
 
@@ -342,7 +355,7 @@ advisor_agent (ReflectionAgent)
 | 📈 财务数据 | 财务指标卡片 + 公司概况 + 十大股东 | 异步加载 |
 | 🗣️ AI舆情分析 | AI 自动搜索资讯分析市场情绪 | 流式输出 |
 | 📉 AI数据分析 | AI 查询行情/财务并生成报告 | 流式输出 |
-| 🧠 巴菲特评估 | ReflectionAgent 反思优化评估 | 流式输出 |
+| 🧠 巴菲特评估 | LangChain 反思流程优化评估 | 流式输出 |
 | 💬 AI对话助手 | 自由对话，自动调度子 Agent | 流式输出 |
 
 每个分析 Tab 均支持查看历史记录和下载报告。
@@ -438,7 +451,9 @@ MIT License
 
 ## 致谢
 
-- 感谢 [Hello-Agents](https://github.com/datawhalechina/hello-agents) 提供的多智能体框架
+- 感谢 [LangChain](https://www.langchain.com/) 提供的智能体框架
+- 感谢 [DashScope](https://dashscope.console.aliyun.com/) 提供 Qwen 模型服务
+- 感谢原 StockSage / Hello-Agents 项目提供初始代码结构与业务参考
 - 感谢 [Datawhale](https://www.datawhale.cn) 开源学习社区
 - 感谢 [agi-queen](https://github.com/agi-now/buffett-skills/commits?author=agi-queen) 的开源bft-skills
 - 感谢东方财富妙想 API 提供的金融数据服务

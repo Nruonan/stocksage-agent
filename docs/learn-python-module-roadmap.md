@@ -6,6 +6,7 @@
 - 适配目标：当前项目是「智能股票分析助手」，技术主线为 FastAPI + LangChain + Python services + Vue 前端。
 - 实现约束：所有后端能力只用 Python 实现。`learn.md` 中涉及 Go/gRPC/Proto 的部分，不作为当前项目实现路径；如有对应能力，统一改为 FastAPI route、Python service、LangChain tool、后台任务或本地数据模块。
 - 文档目的：筛选可加入当前项目的功能模块，给出优先级、落地方式、影响范围与回滚思路。
+- 数据库设计参考：详见 `docs/database-records-design.md`。本文中的新增表名除 `analysis_history`、`analysis_reports`、`user_preferences` 外，均为规划表，不代表当前已实现。
 
 ## 当前项目能力基线
 
@@ -28,20 +29,45 @@
 
 ## 可新增模块总览
 
-| 优先级 | 模块 | 从 learn.md 映射的能力 | Python 落地方式 | 推荐程度 |
+| 优先级 | 模块 | 从 learn.md 映射的能力 | Python 落地方式 | 是否需要存数据库 | 推荐程度 |
+| --- | --- | --- | --- | --- | --- |
+| P0 | 深度投研任务 DeepResearch | DeepResearch、多步推理与验证 | LangChain workflow + FastAPI stream | 必须 | 强烈推荐 |
+| P0 | 会话洞察与投资记忆 | Memory、会话洞察 | SQLAlchemy + JSON/DB summary + coordinator context | 必须 | 强烈推荐 |
+| P0 | 历史记录全文检索 | RAG/BM25/知识库查询 | Python BM25/SQLite FTS/本地索引 | 必须 | 强烈推荐 |
+| P0 | 数据质量检查 | Quality Service | Python quality service + API | 建议 | 强烈推荐 |
+| P1 | 技术指标分析 | 数据分析、特征工程 | pandas 计算 MACD/KDJ/RSI/BOLL | 建议 | 推荐 |
+| P1 | 策略回测引擎 | 数据应用、模型评估 | Python backtesting service | 必须 | 推荐 |
+| P1 | 投资组合优化 | ML Service、决策建议 | scipy/numpy/pandas 或纯 numpy | 建议 | 推荐 |
+| P1 | 事件驱动风险预警 | 自动数据收集、质量流水线 | APScheduler/asyncio 后台任务 | 必须 | 推荐 |
+| P1 | 研报/公告/新闻知识库 | 文档处理、RAG | Python document parser + local retrieval | 必须 | 推荐 |
+| P2 | 知识图谱化投研 | Knowledge Graph | Python graph model + NetworkX/Neo4j 可选 | 必须 | 选择性推荐 |
+| P2 | 数据标注与智能打标 | Annotation、智能打标 | Python label service + LLM classifier | 必须 | 选择性推荐 |
+| P2 | 评测系统 | Evaluation Service | Python eval runner + report | 必须 | 选择性推荐 |
+
+## 数据库存储要求总览
+
+落库分为三类：
+
+- **必须**：没有数据库就无法追踪状态、恢复历史、作为对话上下文或复盘结果。
+- **建议**：可以实时计算，但为了缓存、复用、对话引用或减少外部 API 消耗，推荐保存快照。
+- **可选**：只适合临时调试或纯展示，不作为长期核心数据。
+
+| 模块 | 落库等级 | 短期可用表 | 长期推荐表 | 需要保存的核心记录 |
 | --- | --- | --- | --- | --- |
-| P0 | 深度投研任务 DeepResearch | DeepResearch、多步推理与验证 | LangChain workflow + FastAPI stream | 强烈推荐 |
-| P0 | 会话洞察与投资记忆 | Memory、会话洞察 | SQLAlchemy + JSON/DB summary + coordinator context | 强烈推荐 |
-| P0 | 历史记录全文检索 | RAG/BM25/知识库查询 | Python BM25/SQLite FTS/本地索引 | 强烈推荐 |
-| P0 | 数据质量检查 | Quality Service | Python quality service + API | 强烈推荐 |
-| P1 | 技术指标分析 | 数据分析、特征工程 | pandas 计算 MACD/KDJ/RSI/BOLL | 推荐 |
-| P1 | 策略回测引擎 | 数据应用、模型评估 | Python backtesting service | 推荐 |
-| P1 | 投资组合优化 | ML Service、决策建议 | scipy/numpy/pandas 或纯 numpy | 推荐 |
-| P1 | 事件驱动风险预警 | 自动数据收集、质量流水线 | APScheduler/asyncio 后台任务 | 推荐 |
-| P1 | 研报/公告/新闻知识库 | 文档处理、RAG | Python document parser + local retrieval | 推荐 |
-| P2 | 知识图谱化投研 | Knowledge Graph | Python graph model + NetworkX/Neo4j 可选 | 选择性推荐 |
-| P2 | 数据标注与智能打标 | Annotation、智能打标 | Python label service + LLM classifier | 选择性推荐 |
-| P2 | 评测系统 | Evaluation Service | Python eval runner + report | 选择性推荐 |
+| 深度投研任务 DeepResearch | 必须 | `analysis_history(type=research)` | `analysis_runs`、`analysis_events`、`analysis_artifacts`、`conversation_context_refs` | 任务状态、每步推理/工具事件、最终 Markdown/JSON 报告、引用来源 |
+| 会话洞察与投资记忆 | 必须 | `analysis_history(type=chat)`、`data/memory/*.json` | `conversation_sessions`、`conversation_messages`、`conversation_context_refs`、可扩展 `session_insights` | 用户消息、助手回复、会话摘要、关注股票、偏好与上下文引用 |
+| 历史记录全文检索 | 必须 | `analysis_history` | `analysis_artifacts`、FTS/search index 表 | 历史内容、标题、股票、类型、命中片段索引 |
+| 数据质量检查 | 建议 | 可先写入 `analysis_history` 报告正文 | `quality_check_results` | 数据源、检查项、质量分、异常字段、时效性 |
+| 技术指标分析 | 建议 | 可先不落库或写入缓存文件 | `technical_indicator_snapshots`、`stock_feature_snapshots` | 指标名称、周期、计算参数、指标序列摘要 |
+| 策略回测引擎 | 必须 | `analysis_history(type=backtest)` | `backtest_runs`、`backtest_trades`、`analysis_artifacts` | 回测参数、收益率、回撤、胜率、交易明细、报告 |
+| 投资组合优化 | 建议 | `analysis_history(type=portfolio_optimization)` | `portfolio_optimization_runs`、`portfolio_allocations` | 输入持仓/自选股、风险约束、推荐权重、组合指标 |
+| 事件驱动风险预警 | 必须 | `analysis_history(type=alert)` | `alert_rules`、`alert_events` | 预警规则、触发记录、严重等级、证据来源、处理状态 |
+| 研报/公告/新闻知识库 | 必须 | `analysis_history` 或文件缓存 | `knowledge_documents`、`knowledge_chunks`、`analysis_artifacts` | 文档元信息、正文分块、来源、股票/行业标签 |
+| 知识图谱化投研 | 必须 | 不建议只靠 `analysis_history` | `stock_graph_nodes`、`stock_graph_edges` | 公司、行业、股东、事件、风险因素及关系 |
+| 数据标注与智能打标 | 必须 | 可先把标签写进 `analysis_history` 正文 | `tags`、`tag_assignments` | 标签定义、打标对象、置信度、来源规则/模型 |
+| 评测系统 | 必须 | `analysis_history(type=evaluation)` | `evaluation_runs`、`evaluation_metrics`、`evaluation_cases` | 评测集、指标、模型输出、评分、失败样例 |
+
+短期实现建议：优先让 AI 舆情、AI 数据分析、巴菲特评估、聊天都写入现有 `analysis_history`，再逐步引入多表结构。长期实现建议以 `docs/database-records-design.md` 中的会话表、消息表、分析任务表、事件表、产物表、上下文引用表为主。
 
 ## P0 模块建议
 
@@ -66,6 +92,8 @@
 
 **依赖**：现有 LangChain、行情/财务/新闻工具、历史记录服务。
 
+**数据库存储要求**：必须落库。短期写入 `analysis_history(type=research)`，保存最终报告；长期写入 `analysis_runs` 记录任务状态，`analysis_events` 记录每步流式事件，`analysis_artifacts` 保存最终 Markdown/JSON 报告，`conversation_context_refs` 记录本次研究引用了哪些历史记录和数据来源。
+
 **风险**：LLM 调用成本上升；需要控制最大步骤数和上下文长度。
 
 **回滚**：移除新增 router 注册，保留历史记录不影响现有功能。
@@ -89,6 +117,8 @@
 
 **依赖**：历史记录、偏好设置、现有 memory 目录。
 
+**数据库存储要求**：必须落库。短期可继续用 `analysis_history(type=chat)` 保存问答摘要，并保留 `data/memory/` 作为轻量状态；长期应使用 `conversation_sessions` 保存会话，`conversation_messages` 保存每条用户/助手消息，`conversation_context_refs` 保存对话引用的分析记录。若新增洞察摘要，可单独规划 `session_insights` 表。
+
 **风险**：总结不准会污染上下文；需记录更新时间和来源，允许清空。
 
 **回滚**：关闭上下文注入，仅保留原始历史记录。
@@ -111,6 +141,8 @@
 - 前端新增历史搜索入口或复用历史抽屉。
 
 **依赖**：现有 `history_service.py`、`stock_file_cache.py`。
+
+**数据库存储要求**：必须落库。短期检索 `analysis_history` 的标题、内容、类型、股票代码和创建时间；长期建议从 `analysis_artifacts` 建立全文索引或 FTS/search index 表，保存可检索片段、来源记录 ID、命中字段和更新时间。
 
 **风险**：历史内容较长时查询性能下降；需要分页和最大命中数。
 
@@ -137,6 +169,8 @@
 
 **依赖**：现有行情、财务、新闻、缓存服务。
 
+**数据库存储要求**：建议落库。短期可以只把质量提示写进分析报告正文；长期建议新增 `quality_check_results`，保存数据源、股票代码、检查时间、检查项、质量分、异常字段、时效性判断和修复建议。对话或 DeepResearch 引用数据时可读取最近一次质量结果。
+
 **风险**：规则过严会产生误报；需要按数据类型区分规则。
 
 **回滚**：关闭 service 调用，保留原始数据返回。
@@ -156,6 +190,8 @@
 
 **价值**：与当前行情图表、AI 数据分析高度匹配，投入小、收益直接。
 
+**数据库存储要求**：建议落库。技术指标可以实时计算，但为了减少重复计算并支持回测、对话引用，建议保存到 `technical_indicator_snapshots` 或 `stock_feature_snapshots`。核心字段包括股票代码、周期、指标名、计算参数、数据日期范围、指标序列摘要和创建时间。
+
 ### 6. 策略回测引擎
 
 **目标**：让用户能验证简单策略，而不是只看静态分析。
@@ -171,6 +207,8 @@
 - 新增 `backend/app/services/backtest_service.py`
 - 新增 `backend/app/api/backtest.py`
 - 初期用 pandas 实现事件循环，不引入大型 backtesting 框架。
+
+**数据库存储要求**：必须落库。短期可把回测报告写入 `analysis_history(type=backtest)`；长期建议新增 `backtest_runs` 保存回测参数和核心指标，`backtest_trades` 保存交易明细，`analysis_artifacts` 保存最终报告。否则用户无法复盘策略参数和历史结果。
 
 **风险**：历史行情数据源是否稳定；需明确不构成投资建议。
 
@@ -190,6 +228,8 @@
 - 优先用 numpy/pandas；如需要再接入 scipy。
 - 与 `simulation_service.py` 和 `watchlist_service.py` 联动。
 
+**数据库存储要求**：建议落库。短期可写入 `analysis_history(type=portfolio_optimization)`；长期建议新增 `portfolio_optimization_runs` 保存输入持仓/自选股、风险约束和组合指标，`portfolio_allocations` 保存每只股票的推荐权重、预期收益、风险贡献和调整理由。
+
 **风险**：数据不足时优化结果不可靠；需提供样本不足提示。
 
 ### 8. 事件驱动风险预警
@@ -208,6 +248,8 @@
 - 使用 FastAPI lifespan 中的 asyncio 后台任务，或后续引入 APScheduler。
 - 新增 `backend/app/api/alerts.py`
 
+**数据库存储要求**：必须落库。短期可把触发结果写入 `analysis_history(type=alert)`；长期建议新增 `alert_rules` 保存预警规则，`alert_events` 保存每次触发记录、严重等级、证据来源、关联股票、处理状态和创建时间。否则预警只能即时展示，无法追踪是否重复触发或已处理。
+
 **风险**：定时任务会消耗妙想 API 额度；必须加 TTL、批量查询与开关配置。
 
 ### 9. 研报/公告/新闻知识库
@@ -219,6 +261,8 @@
 - 新增 `backend/app/services/knowledge_base_service.py`
 - P1 只做本地文本入库、分块、关键词检索。
 - P2 再升级 embedding 检索，不直接引入 Milvus。
+
+**数据库存储要求**：必须落库。短期可复用文件缓存和 `analysis_history` 保存摘要；长期建议新增 `knowledge_documents` 保存文档标题、来源、URL、股票/行业、发布时间和正文 hash，`knowledge_chunks` 保存分块文本、位置、标签和检索字段。后续 RAG、DeepResearch、聊天上下文都应从这些表取资料。
 
 **风险**：文档解析格式多，建议先支持 Markdown/TXT/网页正文。
 
@@ -235,6 +279,8 @@
 - 支持查询「公司-行业-股东-事件」关系。
 - 若未来需要可视化，再在前端用 ECharts graph 展示。
 
+**数据库存储要求**：必须落库。图谱关系不能只存在内存中，建议新增 `stock_graph_nodes` 保存股票、公司、行业、股东、事件、风险因素等节点，`stock_graph_edges` 保存关系类型、来源、置信度和更新时间。短期不建议只写入 `analysis_history`，因为历史正文不适合做关系查询。
+
 **暂不建议短期直接接 Neo4j**：当前项目规模和部署形态更适合轻量 Python 本地实现。
 
 ### 11. 数据标注与智能打标
@@ -247,6 +293,8 @@
 - 规则标签 + LLM 标签并行，LLM 输出必须结构化校验。
 - 标签进入搜索、预警、研究报告上下文。
 
+**数据库存储要求**：必须落库。建议新增 `tags` 保存标签定义、分类、说明和启用状态，`tag_assignments` 保存被打标对象、标签、置信度、来源规则/模型、创建时间。被打标对象可包括新闻、研报、历史分析、股票、回测结果和预警事件。
+
 **风险**：标签稳定性依赖 prompt 与模型；需要人工可编辑入口。
 
 ### 12. 评测系统
@@ -258,6 +306,8 @@
 - 新增 `backend/app/services/evaluation_service.py`
 - 指标包括：是否引用数据、是否包含风险提示、是否超字数、是否输出投资建议免责声明。
 - 可用本地 fixtures 和历史记录作为评测集。
+
+**数据库存储要求**：必须落库。短期可把评测报告写入 `analysis_history(type=evaluation)`；长期建议新增 `evaluation_runs` 保存评测任务、模型和数据集，`evaluation_cases` 保存单条样例输入/输出，`evaluation_metrics` 保存指标名、分数和失败原因。这样才能比较不同版本 Agent 的质量变化。
 
 **风险**：短期对用户可见价值较弱，更适合进入工程质量建设阶段后做。
 

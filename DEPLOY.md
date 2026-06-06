@@ -1,7 +1,7 @@
 # 智能股票分析助手 — 部署文档 (DEPLOY.md)
 
 > **版本**: v0.1.0  
-> **日期**: 2026-05-09  
+> **日期**: 2026-06-06  
 > **适用**: 生产环境 / 开发环境部署
 
 ---
@@ -32,7 +32,8 @@
 
 | 服务 | 用途 | 必需？ |
 |------|------|--------|
-| DeepSeek API | LLM 大模型推理 | 是（智能体功能） |
+| DashScope API | Qwen 大模型推理 | 是（智能体功能） |
+| OpenAI-compatible API | LLM 兜底接入 | 否（未配置 DashScope 时可用） |
 | 东方财富妙想 API | 金融数据获取 | 是（行情/财务/资讯） |
 
 ---
@@ -50,7 +51,7 @@ cd 智能股票分析器
 
 ```bash
 cp .env.example .env
-# 编辑 .env，填入 LLM_API_KEY、MX_APIKEY
+# 编辑 .env，填入 DASHSCOPE_API_KEY、MX_APIKEY
 # 本地开发请使用 BACKEND_PORT=8000（与 vite proxy 一致）
 ```
 
@@ -133,10 +134,19 @@ docker build -t stock-analyzer-backend -f backend/Dockerfile .
 # 构建前端镜像
 docker build -t stock-analyzer-frontend -f frontend/Dockerfile .
 
+# 启动 PostgreSQL（与 docker-compose.yml 默认配置保持一致）
+docker run -d -p 5432:5432 \
+  --name stock-postgres \
+  -e POSTGRES_DB=stocksage \
+  -e POSTGRES_USER=stocksage \
+  -e POSTGRES_PASSWORD=stocksage \
+  -v stock_analyzer_postgres_data:/var/lib/postgresql/data \
+  postgres:16-alpine
+
 # 运行后端
 docker run -d -p 8000:8000 \
-  -v stock_data:/app/data \
   --name stock-backend \
+  -e DATABASE_URL=postgresql+asyncpg://stocksage:stocksage@host.docker.internal:5432/stocksage \
   stock-analyzer-backend
 
 # 运行前端
@@ -174,22 +184,19 @@ docker compose up -d --build
 
 ### 3.6 数据持久化
 
-SQLite 数据库通过 Docker Volume 持久化：
+PostgreSQL 数据通过 Docker Volume 持久化：
 
-- **Volume 名称**: `stock_analyzer_data`
-- **挂载路径**: `/app/data`
-- **数据库文件**: `/app/data/stock_analyzer.db`
+- **Volume 名称**: `stock_analyzer_postgres_data`
+- **挂载路径**: `/var/lib/postgresql/data`
+- **默认库名**: `stocksage`
+- **默认用户**: `stocksage`
 
 ```bash
 # 查看 Volume
 docker volume ls | grep stock
 
 # 备份数据库
-docker compose exec backend python -c "
-import shutil
-shutil.copy('/app/data/stock_analyzer.db', '/tmp/backup.db')
-"
-docker compose cp backend:/tmp/backup.db ./backup.db
+docker compose exec -T postgres pg_dump -U stocksage -d stocksage > backup.sql
 ```
 
 ---
@@ -235,7 +242,7 @@ dist_exe/
 ```bash
 # 1. 将 dist_exe/ 目录拷贝到目标 Windows 机器
 # 2. 将 .env.example 重命名为 .env
-# 3. 编辑 .env，填入 API Key（LLM_API_KEY、MX_APIKEY）
+# 3. 编辑 .env，填入 API Key（DASHSCOPE_API_KEY、MX_APIKEY）
 # 4. 双击 stock_analyzer.exe 启动
 # 5. 浏览器访问 http://127.0.0.1:<BACKEND_PORT>/dashboard（默认与 `app.config` 一致：exe 常为 5174，以 exe 旁 `.env` 为准）
 ```
@@ -274,9 +281,12 @@ BACKEND_PORT=9000
 
 | 变量名 | 默认值 | 说明 |
 |--------|--------|------|
-| `LLM_MODEL_ID` | `deepseek-chat` | LLM 模型名称 |
-| `LLM_API_KEY` | — | **必需** LLM API 密钥 |
-| `LLM_BASE_URL` | `https://api.deepseek.com` | LLM 服务地址 |
+| `DASHSCOPE_API_KEY` | — | **推荐必需** DashScope API 密钥；配置后智能体优先使用 DashScope |
+| `DASHSCOPE_MODEL` | `qwen-plus` | DashScope 模型名称 |
+| `LLM_PROVIDER` | `openai-compatible` | OpenAI-compatible 兜底模式 |
+| `LLM_MODEL_ID` | `qwen-plus` | 兜底 LLM 模型名称 |
+| `LLM_API_KEY` | — | 可选：OpenAI-compatible API 密钥；未配置 DashScope 时使用 |
+| `LLM_BASE_URL` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | OpenAI-compatible 服务地址 |
 | `LLM_TIMEOUT` | `60` | LLM HTTP 超时(秒)；后端会与更长下限合并，避免多轮 Agent 过早断开 |
 | `BUFFETT_MAX_REFLECTIONS` | `0` | 巴菲特评估初稿后的反思轮数（可选，见 `.env.example`） |
 | `MX_APIKEY` | — | **必需** 东方财富妙想 API 密钥 |
@@ -289,7 +299,7 @@ BACKEND_PORT=9000
 | `FRONTEND_PORT` | `5173` | 前端开发端口 |
 | `FRONTEND_DIR` | — | 可选：显式指定已构建的前端 `dist` 目录 |
 | `DATA_DIR` | — | 可选：数据目录；默认 exe 旁或项目根下 `data` |
-| `DATABASE_URL` | `sqlite:///./data/stock_analyzer.db` | 数据库连接 |
+| `DATABASE_URL` | `postgresql+asyncpg://stocksage:stocksage@localhost:5432/stocksage` | PostgreSQL 数据库连接；Docker Compose 内部使用 `postgres:5432` |
 | `BUILD_EXE` | — | 打包脚本使用：`1`/`true`/`rebuild` 时强制重建前端 |
 | `REDIS_*` | 见 `.env.example` | **预留**，当前版本未使用（`requirements.txt` 中 redis 已注释） |
 | `JWT_SECRET_KEY` | `dev-secret-key` | **预留**，当前版本无登录鉴权，可不配置 |
@@ -306,7 +316,7 @@ BACKEND_PORT=9000
 当前版本 **不要求** JWT；对外暴露 API 时建议：
 
 - 使用 Nginx/网关限制来源 IP 或加独立鉴权层
-- 勿将 `.env` 中的 `LLM_API_KEY`、`MX_APIKEY` 提交到版本库
+- 勿将 `.env` 中的 `DASHSCOPE_API_KEY`、`LLM_API_KEY`、`MX_APIKEY` 提交到版本库
 - 用户认证（JWT）实现后，可用以下命令预生成密钥：
 
 ```bash
@@ -360,7 +370,7 @@ curl http://localhost:8000/api/v1/system/health
 }
 ```
 
-- `agent_ready: false` → LLM_API_KEY 未配置
+- `agent_ready: false` → `DASHSCOPE_API_KEY` 和 `LLM_API_KEY` 均未配置
 - `skills_ready: false` → MX_APIKEY 未配置
 
 ### 6.2 Docker 健康检查
@@ -379,7 +389,7 @@ docker compose ps
 
 ### Q: 如何获取 API 密钥？
 
-- **DeepSeek API**: https://platform.deepseek.com
+- **DashScope API**: https://dashscope.console.aliyun.com
 - **东方财富妙想 API**: https://dl.dfcfs.com/m/itc4
 
 ### Q: 启动后前端能访问但数据为空？
@@ -390,17 +400,18 @@ docker compose ps
 
 项目已配置 `.dockerignore` 排除不必要的文件。首次构建需下载基础镜像，后续使用缓存。
 
-### Q: SQLite 数据库如何迁移至 PostgreSQL？
+### Q: 如何连接外部 PostgreSQL？
 
-修改 `DATABASE_URL`：
+修改 `DATABASE_URL`，同步替换用户名、密码、主机、端口和库名：
 ```
-DATABASE_URL=postgresql://user:password@host:5432/stock_analyzer
+DATABASE_URL=postgresql+asyncpg://user:password@host:5432/stocksage
 ```
-并在 `requirements.txt` 中替换 `aiosqlite` 为 `asyncpg`。
+
+当前依赖已使用 `asyncpg`，无需额外替换数据库驱动。
 
 ### Q: 如何扩容至多副本？
 
-后端无状态设计支持多副本（SQLite 需切换为 PostgreSQL/MySQL）：
+后端无状态设计支持多副本，数据库使用独立 PostgreSQL 服务：
 
 ```yaml
 # docker-compose.yml
@@ -413,7 +424,7 @@ services:
       replicas: 2
 ```
 
-> 注意：多副本时需将数据存储切换为数据库服务器（PostgreSQL）并添加 Redis 缓存。
+> 注意：多副本时应继续使用独立 PostgreSQL，并按实际负载添加 Redis 缓存。
 
 ---
 
@@ -432,8 +443,8 @@ Nginx(前端容器:80)
     ▼
 FastAPI(后端容器:8000)
     │
-    ├── SQLite (/app/data)
-    ├── HelloAgents (智能体推理)
+    ├── PostgreSQL (postgres:5432)
+    ├── LangChain + DashScope(Qwen) (智能体推理)
     └── 东方财富妙想API (外部金融数据)
 ```
 
@@ -444,5 +455,5 @@ FastAPI(后端容器:8000)
 | 后端启动 | `uvicorn --reload` | `uvicorn` (无热重载) |
 | 前端启动 | `vite dev` (5173) | Nginx (80) |
 | API 代理 | Vite proxy | Nginx reverse proxy |
-| 数据库 | 本地文件 | Docker Volume |
+| 数据库 | 本地 PostgreSQL | PostgreSQL Docker Volume |
 | CORS | 允许所有来源 | 仅允许前端域名 |
