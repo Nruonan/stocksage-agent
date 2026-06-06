@@ -5,6 +5,8 @@ import {
   loadStockScreenerView,
   loadNewsCenterView,
   loadSimulationView,
+  loadGeneralChatView,
+  loadPreferenceSettingsView,
   loadAuthView,
   loaderForPath,
   prefetchRouteChunksIdle,
@@ -57,6 +59,18 @@ const routes = [
     name: 'Simulation',
     component: loadSimulationView,
     meta: { title: '模拟交易' },
+  },
+  {
+    path: '/chat',
+    name: 'GeneralChat',
+    component: loadGeneralChatView,
+    meta: { title: '通用聊天' },
+  },
+  {
+    path: '/preferences',
+    name: 'PreferenceSettings',
+    component: loadPreferenceSettingsView,
+    meta: { title: '偏好设置' },
   },
 ]
 

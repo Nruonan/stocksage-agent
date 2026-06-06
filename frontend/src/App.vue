@@ -84,10 +84,20 @@ import {
   Search as SearchIcon,
   Notebook,
   Money,
+  ChatLineRound,
+  Setting,
 } from '@element-plus/icons-vue'
 
 /** 与各页面 <script> export default { name } 一致，供 KeepAlive 命中缓存 */
-const cachedViews = ['Dashboard', 'StockAnalysis', 'StockScreener', 'NewsCenter', 'Simulation']
+const cachedViews = [
+  'Dashboard',
+  'StockAnalysis',
+  'StockScreener',
+  'NewsCenter',
+  'Simulation',
+  'GeneralChat',
+  'PreferenceSettings',
+]
 
 /** 侧栏项：icon 为组件对象，供 :is 渲染（避免标签名与原生 HTML 冲突） */
 const sidebarNav = [
@@ -96,6 +106,8 @@ const sidebarNav = [
   { index: '/screener', title: '智能选股', icon: SearchIcon },
   { index: '/news', title: '新闻舆情', icon: Notebook },
   { index: '/simulation', title: '模拟交易', icon: Money },
+  { index: '/chat', title: '通用聊天', icon: ChatLineRound },
+  { index: '/preferences', title: '偏好设置', icon: Setting },
 ]
 
 const route = useRoute()
@@ -113,6 +125,8 @@ const activeMenu = computed(() => {
   if (p.startsWith('/screener')) return '/screener'
   if (p.startsWith('/news')) return '/news'
   if (p.startsWith('/simulation')) return '/simulation'
+  if (p.startsWith('/chat')) return '/chat'
+  if (p.startsWith('/preferences')) return '/preferences'
   return p
 })
 

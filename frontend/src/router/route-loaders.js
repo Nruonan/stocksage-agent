@@ -17,6 +17,12 @@ export function loadNewsCenterView() {
 export function loadSimulationView() {
   return import('@/views/Simulation.vue')
 }
+export function loadGeneralChatView() {
+  return import('@/views/GeneralChat.vue')
+}
+export function loadPreferenceSettingsView() {
+  return import('@/views/PreferenceSettings.vue')
+}
 export function loadAuthView() {
   return import('@/views/AuthView.vue')
 }
@@ -27,6 +33,8 @@ export const ALL_ROUTE_LOADERS = [
   loadStockScreenerView,
   loadNewsCenterView,
   loadSimulationView,
+  loadGeneralChatView,
+  loadPreferenceSettingsView,
 ]
 
 export function loaderForPath(path) {
@@ -35,6 +43,8 @@ export function loaderForPath(path) {
   if (path.startsWith('/screener')) return loadStockScreenerView
   if (path.startsWith('/news')) return loadNewsCenterView
   if (path.startsWith('/simulation')) return loadSimulationView
+  if (path.startsWith('/chat')) return loadGeneralChatView
+  if (path.startsWith('/preferences')) return loadPreferenceSettingsView
   if (path.startsWith('/login') || path.startsWith('/register')) return loadAuthView
   return null
 }
@@ -64,6 +74,8 @@ export function prefetchRouteByNavPath(navPath) {
     '/screener': loadStockScreenerView,
     '/news': loadNewsCenterView,
     '/simulation': loadSimulationView,
+    '/chat': loadGeneralChatView,
+    '/preferences': loadPreferenceSettingsView,
   }
   const loader = map[navPath]
   if (loader) loader().catch(() => {})

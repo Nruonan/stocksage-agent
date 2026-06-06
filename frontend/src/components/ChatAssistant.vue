@@ -46,6 +46,10 @@
     </div>
 
     <div class="chat-actions">
+      <span class="session-indicator">{{ sessionId ? `会话 #${sessionId}` : '新会话' }}</span>
+      <el-button size="small" type="primary" plain @click="startNewChat" :disabled="isStreaming">
+        新聊天
+      </el-button>
       <el-button size="small" @click="clearChat">清空对话</el-button>
       <el-button size="small" @click="historyVisible = true">
         <el-icon><Clock /></el-icon> 历史记录
@@ -72,6 +76,8 @@ import HistoryDrawer from './HistoryDrawer.vue'
 const props = defineProps({
   stockCode: { type: String, default: '' },
   stockName: { type: String, default: '' },
+  context: { type: String, default: 'stock' },
+  endpoint: { type: String, default: '/chat/stream' },
   /** 当前是否在「AI对话助手」标签页（用于首次进入时展示问候语） */
   chatVisible: { type: Boolean, default: false },
 })
@@ -84,8 +90,16 @@ const currentThinking = ref('')
 const currentEmotion = ref('')
 const msgContainer = ref(null)
 const historyVisible = ref(false)
+const sessionId = ref(null)
 
 function buildGreetingText() {
+  if (props.context === 'general') {
+    return (
+      '您好！我是通用金融聊天助手。' +
+      '我可以结合您的投资偏好，讨论市场、行业、资产配置、风险控制和投资方法。\n\n' +
+      '请直接输入问题，例如：**按我的偏好，最近应该关注哪些风险？**'
+    )
+  }
   const name = (props.stockName || '').trim()
   const code = (props.stockCode || '').trim()
   const ctx =
@@ -103,7 +117,7 @@ function buildGreetingText() {
 
 function seedGreeting() {
   if (messages.value.length > 0) return
-  messages.value.push({ role: 'assistant', content: buildGreetingText() })
+  messages.value.push({ role: 'assistant', content: buildGreetingText(), ephemeral: true })
   scrollToBottom()
 }
 
@@ -142,12 +156,16 @@ async function sendMessage() {
 
   try {
     const response = await streamRequest(
-      '/chat/stream',
+      props.endpoint,
       {
         message: text,
         stock_code: props.stockCode,
         stock_name: props.stockName,
-        history: messages.value.slice(0, -1),
+        session_id: sessionId.value,
+        history: messages.value
+          .slice(0, -1)
+          .filter((msg) => !msg.ephemeral)
+          .map(({ role, content }) => ({ role, content })),
       }
     )
     if (!response.ok) {
@@ -211,6 +229,11 @@ async function sendMessage() {
 
 function handleChatEvent(event) {
   switch (event.type) {
+    case 'meta':
+      if (event.session_id) {
+        sessionId.value = event.session_id
+      }
+      break
     case 'thinking':
       currentThinking.value = event.content
       break
@@ -246,6 +269,15 @@ function handleChatEvent(event) {
 function clearChat() {
   messages.value = []
   streamingContent.value = ''
+  seedGreeting()
+}
+
+function startNewChat() {
+  sessionId.value = null
+  messages.value = []
+  streamingContent.value = ''
+  currentThinking.value = ''
+  currentEmotion.value = ''
   seedGreeting()
 }
 
@@ -345,10 +377,17 @@ function scrollToBottom() {
 
 .chat-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
   padding: 8px 16px;
   background: #fafafa;
   border-top: 1px solid #ebeef5;
+}
+
+.session-indicator {
+  margin-right: auto;
+  color: #909399;
+  font-size: 12px;
 }
 </style>
