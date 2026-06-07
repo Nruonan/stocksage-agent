@@ -25,6 +25,7 @@ for p in [_AGENTS_DIR, _SKILLS_DATA, str(_PROJECT_ROOT)]:
 
 from app.config import settings
 from app.services.mx_timed_cache import get_mx_timed_cache, mx_cache_ttl_seconds
+from app.services.quality_service import attach_financial_quality
 from app.utils.mx_fixture import try_load_raw_fixture
 from app.utils.mx_quota import MX_QUOTA_HINT, is_mx_quota_exhausted, quota_exhausted_no_cache_message
 
@@ -338,7 +339,7 @@ def get_stock_quote(code: str) -> dict:
     if cached and cached.get("data"):
         cached_data = cached["data"]
         if cached_data.get("success"):
-            return cached_data
+            return attach_financial_quality(cached_data, data_type="quote", identifier=code)
 
     extra = "今开 开盘 最高 最低 昨收 昨收盘价"
     if code.startswith(("6", "5", "9")):
@@ -348,8 +349,9 @@ def get_stock_quote(code: str) -> dict:
 
     result = query_financial_data(query)
     if result.get("success"):
+        result = attach_financial_quality(result, data_type="quote", identifier=code)
         fc.set(code, "quote", result)
-    return result
+    return attach_financial_quality(result, data_type="quote", identifier=code)
 
 
 def get_stock_financial(code: str, indicators: str = "净利润 营业收入 净资产收益率 每股收益") -> dict:
@@ -359,13 +361,14 @@ def get_stock_financial(code: str, indicators: str = "净利润 营业收入 净
 
     cached = fc.get(code, "financial")
     if cached and cached.get("data") and cached["data"].get("success"):
-        return cached["data"]
+        return attach_financial_quality(cached["data"], data_type="financial", identifier=code)
 
     query = f"{code} {indicators}"
     result = query_financial_data(query)
     if result.get("success"):
+        result = attach_financial_quality(result, data_type="financial", identifier=code)
         fc.set(code, "financial", result)
-    return result
+    return attach_financial_quality(result, data_type="financial", identifier=code)
 
 
 def get_stock_profile(code: str) -> dict:
@@ -375,13 +378,14 @@ def get_stock_profile(code: str) -> dict:
 
     cached = fc.get(code, "profile")
     if cached and cached.get("data") and cached["data"].get("success"):
-        return cached["data"]
+        return attach_financial_quality(cached["data"], data_type="profile", identifier=code)
 
     query = f"{code} 公司简介 主营业务 成立时间 董事长 总股本"
     result = query_financial_data(query)
     if result.get("success"):
+        result = attach_financial_quality(result, data_type="profile", identifier=code)
         fc.set(code, "profile", result)
-    return result
+    return attach_financial_quality(result, data_type="profile", identifier=code)
 
 
 def get_stock_holders(code: str) -> dict:
@@ -391,13 +395,14 @@ def get_stock_holders(code: str) -> dict:
 
     cached = fc.get(code, "holders")
     if cached and cached.get("data") and cached["data"].get("success"):
-        return cached["data"]
+        return attach_financial_quality(cached["data"], data_type="holders", identifier=code)
 
     query = f"{code} 十大股东"
     result = query_financial_data(query)
     if result.get("success"):
+        result = attach_financial_quality(result, data_type="holders", identifier=code)
         fc.set(code, "holders", result)
-    return result
+    return attach_financial_quality(result, data_type="holders", identifier=code)
 
 
 def get_index_quote(index_name: str = "沪深300") -> dict:
@@ -405,10 +410,12 @@ def get_index_quote(index_name: str = "沪深300") -> dict:
     # 避免「上证指数指数」重复；自然语言尽量简短明确
     query = f"{index_name} 最新点位 涨跌幅"
     base = query_financial_data(query)
-    return _enrich_index_quote_result(base)
+    enriched = _enrich_index_quote_result(base)
+    return attach_financial_quality(enriched, data_type="index", identifier=index_name)
 
 
 def get_sector_quote(sector_name: str) -> dict:
     """查询板块行情"""
     query = f"{sector_name}板块最新行情"
-    return query_financial_data(query)
+    result = query_financial_data(query)
+    return attach_financial_quality(result, data_type="sector", identifier=sector_name)

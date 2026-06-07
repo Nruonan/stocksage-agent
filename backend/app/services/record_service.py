@@ -34,6 +34,13 @@ def _trim_title(text: str, fallback: str) -> str:
     return raw[:256]
 
 
+def _chat_session_title(text: str, fallback: str) -> str:
+    raw = (text or "").strip()
+    if not raw:
+        return fallback
+    return raw[:10]
+
+
 def _estimate_token_count(content: str) -> int:
     if not content:
         return 0
@@ -80,7 +87,7 @@ async def get_or_create_conversation_session(
             fallback_title = f"{name or stock} AI 对话" if (name or stock) else "AI 对话"
             session = ConversationSession(
                 user_id=user_id,
-                title=_trim_title(title_seed or "", fallback_title),
+                title=_chat_session_title(title_seed or "", fallback_title),
                 stock_code=stock,
                 stock_name=name,
                 status="active",

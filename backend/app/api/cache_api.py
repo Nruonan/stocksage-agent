@@ -4,6 +4,7 @@
 
 from fastapi import APIRouter, Query
 from app.services.stock_file_cache import get_stock_file_cache
+from app.services.quality_service import assess_cache_entry
 from app.utils.response import success_response, error_response
 
 router = APIRouter(prefix="/cache", tags=["文件缓存"])
@@ -18,6 +19,10 @@ async def grep_search(
 
     在所有已缓存的股票数据文件中搜索关键词，返回匹配结果。
     """
+    if not keyword or not keyword.strip():
+        return error_response(code=400, message="请输入搜索关键词")
+    if len(keyword.strip()) > 80:
+        return error_response(code=400, message="搜索关键词不能超过 80 个字符")
     fc = get_stock_file_cache()
     results = fc.grep_search(keyword, data_type)
     return success_response(data={
@@ -32,6 +37,10 @@ async def get_stock_cache_info(stock_code: str):
     """查询某股票的缓存状态"""
     fc = get_stock_file_cache()
     data_types = fc.get_stock_data_types(stock_code)
+    quality = []
+    for data_type in data_types:
+        entry = fc.get(stock_code, data_type, max_age_hours=24 * 365)
+        quality.append(assess_cache_entry(entry, stock_code=stock_code, data_type=data_type))
     return success_response(data={
         "stock_code": stock_code,
         "cached_types": data_types,
@@ -40,6 +49,7 @@ async def get_stock_cache_info(stock_code: str):
         "has_profile": "profile" in data_types,
         "has_holders": "holders" in data_types,
         "has_sentiment": "sentiment" in data_types,
+        "quality": quality,
     })
 
 

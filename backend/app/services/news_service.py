@@ -21,6 +21,7 @@ for p in [_AGENTS_DIR, _SKILLS_SEARCH, str(_PROJECT_ROOT)]:
 
 from app.config import settings
 from app.services.mx_timed_cache import get_mx_timed_cache, mx_cache_ttl_seconds
+from app.services.quality_service import attach_news_quality
 from app.utils.mx_fixture import try_load_raw_fixture
 from app.utils.mx_quota import MX_QUOTA_HINT, is_mx_quota_exhausted, quota_exhausted_no_cache_message
 
@@ -316,13 +317,19 @@ def search_news(query: str) -> dict:
 
     fresh = cache.get_fresh(key, ttl)
     if fresh is not None:
-        return _attach(fresh, _meta_block(from_cache=True, quota_exhausted=False, channel="mx_search"))
+        return attach_news_quality(
+            _attach(fresh, _meta_block(from_cache=True, quota_exhausted=False, channel="mx_search")),
+            identifier=query,
+        )
 
     live = _fetch_mx_search_live(query)
 
     if live["success"]:
         cache.set(key, live)
-        return _attach(live, _meta_block(from_cache=False, quota_exhausted=False, channel="mx_search"))
+        return attach_news_quality(
+            _attach(live, _meta_block(from_cache=False, quota_exhausted=False, channel="mx_search")),
+            identifier=query,
+        )
 
     err = live.get("error") or ""
     if is_mx_quota_exhausted(err):
@@ -331,11 +338,14 @@ def search_news(query: str) -> dict:
             merged = copy.deepcopy(stale)
             merged["success"] = True
             merged["query"] = query
-            return _attach(merged, _meta_block(from_cache=True, quota_exhausted=True, channel="mx_search"))
+            return attach_news_quality(
+                _attach(merged, _meta_block(from_cache=True, quota_exhausted=True, channel="mx_search")),
+                identifier=query,
+            )
         live["error"] = quota_exhausted_no_cache_message(err)
-        return live
+        return attach_news_quality(live, identifier=query)
 
-    return live
+    return attach_news_quality(live, identifier=query)
 
 
 def search_stock_news(code: str) -> dict:
@@ -363,7 +373,7 @@ def analyze_sentiment(code: str) -> dict:
 
     cached = fc.get(code, "sentiment")
     if cached and cached.get("data") and cached["data"].get("success"):
-        return cached["data"]
+        return attach_news_quality(cached["data"], identifier=code)
 
     base = search_stock_news(code)
     meta = base.get("_mx_meta")
@@ -380,7 +390,7 @@ def analyze_sentiment(code: str) -> dict:
         }
         if meta:
             out["_mx_meta"] = meta
-        return out
+        return attach_news_quality(out, identifier=code)
 
     items = base["items"]
     report_items = [i for i in items if i["info_type"] == "REPORT"]
@@ -399,4 +409,4 @@ def analyze_sentiment(code: str) -> dict:
         out["_mx_meta"] = meta
 
     fc.set(code, "sentiment", out)
-    return out
+    return attach_news_quality(out, identifier=code)

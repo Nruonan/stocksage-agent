@@ -9,6 +9,7 @@ from datetime import date
 from typing import Optional
 
 from sqlalchemy import select, func, delete, or_
+from app.models.conversation import ConversationMessage, ConversationSession
 from app.models.database import async_session_factory
 from app.models.history_models import AnalysisHistory
 
@@ -199,6 +200,84 @@ async def get_history_list(
                 "items": [r.to_dict() for r in records],
                 "total": total or 0,
             }
+    except Exception as e:
+        return {"success": False, "items": [], "total": 0, "error": str(e)}
+
+
+def _session_display_title(first_user_message: str | None, fallback: str | None) -> str:
+    raw = (first_user_message or "").strip()
+    if raw:
+        return raw[:10]
+    fallback_text = (fallback or "").strip()
+    return fallback_text[:10] if fallback_text else "AI 对话"
+
+
+async def get_chat_session_list(user_id: str = "default", limit: int = 20) -> dict:
+    """按 user_id + session_id 聚合获取聊天历史默认列表。"""
+    try:
+        safe_limit = max(1, min(int(limit or 20), 100))
+        async with async_session_factory() as db:
+            stmt = (
+                select(ConversationSession)
+                .where(ConversationSession.user_id == user_id)
+                .order_by(ConversationSession.updated_at.desc())
+                .limit(safe_limit)
+            )
+            result = await db.execute(stmt)
+            sessions = result.scalars().all()
+
+            count_stmt = select(func.count()).select_from(ConversationSession).where(
+                ConversationSession.user_id == user_id
+            )
+            total = (await db.execute(count_stmt)).scalar() or 0
+
+            items = []
+            for session in sessions:
+                first_user_stmt = (
+                    select(ConversationMessage)
+                    .where(
+                        ConversationMessage.user_id == user_id,
+                        ConversationMessage.session_id == session.id,
+                        ConversationMessage.role == "user",
+                    )
+                    .order_by(ConversationMessage.created_at.asc())
+                    .limit(1)
+                )
+                first_user = (await db.execute(first_user_stmt)).scalar_one_or_none()
+
+                recent_stmt = (
+                    select(ConversationMessage)
+                    .where(
+                        ConversationMessage.user_id == user_id,
+                        ConversationMessage.session_id == session.id,
+                    )
+                    .order_by(ConversationMessage.created_at.desc())
+                    .limit(2)
+                )
+                recent_messages = list(reversed((await db.execute(recent_stmt)).scalars().all()))
+                snippet_parts = []
+                for msg in recent_messages:
+                    role = "用户" if msg.role == "user" else "助手" if msg.role == "assistant" else msg.role
+                    snippet_parts.append(f"{role}: {(msg.content or '').strip()[:80]}")
+
+                items.append(
+                    {
+                        "source_type": "conversation_session",
+                        "source_id": str(session.id),
+                        "analysis_type": "chat",
+                        "title": _session_display_title(first_user.content if first_user else None, session.title),
+                        "snippet": "\n".join(snippet_parts),
+                        "created_at": session.updated_at.isoformat() if session.updated_at else None,
+                        "stock_code": session.stock_code,
+                        "stock_name": session.stock_name,
+                        "extra": {
+                            "session_id": session.id,
+                            "first_user_message_id": first_user.id if first_user else None,
+                        },
+                    }
+                )
+
+            return {"success": True, "items": items, "total": total}
     except Exception as e:
         return {"success": False, "items": [], "total": 0, "error": str(e)}
 

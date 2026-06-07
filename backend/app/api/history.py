@@ -29,6 +29,21 @@ async def list_history(
     return success_response(data={"items": result["items"], "total": result["total"]})
 
 
+@router.get("/chat/sessions")
+async def list_chat_sessions(
+    limit: int = Query(20, ge=1, le=100),
+    current_user: User = Depends(get_current_user),
+):
+    """按会话聚合获取 AI 对话历史。"""
+    result = await history_service.get_chat_session_list(
+        user_id=current_user_id(current_user),
+        limit=limit,
+    )
+    if not result["success"]:
+        return error_response(code=500, message=result.get("error", "查询失败"))
+    return success_response(data={"items": result["items"], "total": result["total"]})
+
+
 @router.get("/{record_id}")
 async def get_history(record_id: int, current_user: User = Depends(get_current_user)):
     """获取历史记录详情"""

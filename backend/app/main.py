@@ -48,6 +48,7 @@ from app.models.preference import UserPreference  # noqa: F401 — 确保偏好�
 from app.models.user import User  # noqa: F401 — 确保用户表创建
 from app.models.conversation import ConversationMessage, ConversationSession  # noqa: F401 — 确保会话表创建
 from app.models.analysis_run import AnalysisArtifact, AnalysisEvent, AnalysisRun  # noqa: F401 — 确保分析任务表创建
+from app.models.session_insight import SessionInsight  # noqa: F401 — 确保会话洞察表创建
 
 
 @asynccontextmanager
@@ -190,6 +191,9 @@ from app.api.data_analysis import router as data_analysis_router
 from app.api.cache_api import router as cache_router
 from app.api.system_browser import router as system_browser_router
 from app.api.auth import router as auth_router
+from app.api.quality import router as quality_router
+from app.api.search import router as search_router
+from app.api.insights import router as insights_router
 
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(preferences_router, prefix="/api/v1")
@@ -208,6 +212,9 @@ app.include_router(sentiment_router, prefix="/api/v1")
 app.include_router(data_analysis_router, prefix="/api/v1")
 app.include_router(cache_router, prefix="/api/v1")
 app.include_router(system_browser_router, prefix="/api/v1")
+app.include_router(quality_router, prefix="/api/v1")
+app.include_router(search_router, prefix="/api/v1")
+app.include_router(insights_router, prefix="/api/v1")
 
 # =========================================================================
 # 前端静态文件服务（exe 模式或 FRONTEND_DIR 指定时启用）

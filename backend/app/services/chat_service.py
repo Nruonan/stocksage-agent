@@ -8,6 +8,7 @@ from typing import Any, Iterator, List
 from app.services import history_service, record_service
 from app.models.database import async_session_factory
 from app.services import preference_service
+from app.services import session_insight_service
 
 
 logger = logging.getLogger(__name__)
@@ -81,6 +82,9 @@ def iter_chat_stream_events(
     merged_history = list(history or [])
     if preference_context:
         merged_history.append({"role": "system", "content": preference_context})
+    insight_context = session_insight_service.build_context_text(user_id)
+    if insight_context:
+        merged_history.append({"role": "system", "content": insight_context})
     merged_history.extend(conversation_context or [])
     merged_history.extend(db_context or [])
 
@@ -134,6 +138,12 @@ def iter_chat_stream_events(
         history_service.run_async_history_call(
             history_service.save_analysis(**save_kwargs)
         )
+        try:
+            history_service.run_async_history_call(
+                session_insight_service.rebuild_user_insights(user_id)
+            )
+        except Exception as exc:
+            logger.debug("重建会话洞察失败: user=%s error=%s", user_id, exc)
 
 
 def iter_general_chat_stream_events(
