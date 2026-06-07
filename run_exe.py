@@ -42,11 +42,14 @@ if __name__ == "__main__":
     print(f"  智能股票分析助手")
     print(f"  版本: 0.1.0")
     print(f"  模式: {'exe 独立运行' if IS_FROZEN else '开发模式'}")
+    print(f"  Python 后端监听: http://{host}:{port}")
     print(f"============================================")
     # 控制台提示：监听地址可为 0.0.0.0，本机浏览器统一用 127.0.0.1
     _ui_host = "127.0.0.1"
     print(f"  后端 API: http://{_ui_host}:{port}/docs")
     print(f"  前端界面: http://{_ui_host}:{port}/dashboard")
+    print(f"  健康检查: http://{_ui_host}:{port}/api/v1/system/health")
+    print(f"  注意: Docker 的 8080 是前端 Nginx 入口，不是 Python 后端端口")
     print(f"============================================")
 
     if IS_FROZEN:

@@ -55,7 +55,7 @@ async def lifespan(app: FastAPI):
     """应用生命周期管理"""
     # 启动时执行
     set_history_event_loop(asyncio.get_running_loop())
-    print(f"[后端] 智能股票分析助手启动中...")
+    print("[后端] 智能股票分析助手启动中...")
     warnings = settings.validate()
     if warnings:
         print("[后端] ⚠️ 配置警告:")
@@ -63,7 +63,14 @@ async def lifespan(app: FastAPI):
             print(f"  - {w}")
     else:
         print("[后端] ✅ 配置验证通过")
-    print(f"[后端] 服务地址: http://{settings.BACKEND_HOST}:{settings.BACKEND_PORT}")
+    print("=" * 60)
+    print("[后端] Python FastAPI 服务启动信息")
+    print(f"[后端] 配置监听: http://{settings.BACKEND_HOST}:{settings.BACKEND_PORT}")
+    print(f"[后端] 本机 API: http://127.0.0.1:{settings.BACKEND_PORT}/docs")
+    print(f"[后端] 本机健康检查: http://127.0.0.1:{settings.BACKEND_PORT}/api/v1/system/health")
+    print("[后端] 提示: Docker 的 8080 是前端 Nginx 入口，不是 Python 后端端口")
+    print("[后端] 如果前端仍可 CRUD，请优先检查 BACKEND_PORT 对应端口的进程")
+    print("=" * 60)
 
     # 初始化数据库（创建表）
     await init_db()
