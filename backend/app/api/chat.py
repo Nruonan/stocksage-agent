@@ -20,6 +20,7 @@ class ChatRequest(BaseModel):
     stock_code: str = Field("", description="关联股票代码（可选）")
     stock_name: str = Field("", description="关联股票名称（可选）")
     history: list = Field(default_factory=list, description="对话历史")
+    selected_tools: list[str] = Field(default_factory=list, description="用户显式选择的工具")
     session_id: int | None = Field(None, description="会话ID（可选，不传则自动创建）")
 
 
@@ -28,6 +29,7 @@ def _make_chat_stream(
     stock_code: str,
     stock_name: str,
     history: list,
+    selected_tools: list[str],
     user_id: str,
     session_id: int | None,
 ):
@@ -38,6 +40,7 @@ def _make_chat_stream(
             stock_code,
             stock_name,
             history,
+            selected_tools=selected_tools,
             user_id=user_id,
             session_id=session_id,
         ):
@@ -50,6 +53,7 @@ def _make_chat_stream(
 def _make_general_chat_stream(
     message: str,
     history: list,
+    selected_tools: list[str],
     user_id: str,
     session_id: int | None,
 ):
@@ -58,6 +62,7 @@ def _make_general_chat_stream(
         for event in chat_service.iter_general_chat_stream_events(
             message=message,
             history=history,
+            selected_tools=selected_tools,
             user_id=user_id,
             session_id=session_id,
         ):
@@ -80,6 +85,7 @@ async def chat_stream(body: ChatRequest, current_user: User = Depends(get_curren
             body.stock_code,
             body.stock_name,
             body.history,
+            body.selected_tools,
             current_user_id(current_user),
             body.session_id,
         ),
@@ -98,6 +104,7 @@ async def general_chat_stream(body: ChatRequest, current_user: User = Depends(ge
         _make_general_chat_stream(
             body.message,
             body.history,
+            body.selected_tools,
             current_user_id(current_user),
             body.session_id,
         ),

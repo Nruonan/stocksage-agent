@@ -18,6 +18,7 @@ def iter_chat_stream_events(
     stock_code: str = "",
     stock_name: str = "",
     history: List[Any] | None = None,
+    selected_tools: list[str] | None = None,
     user_id: str = "default",
     session_id: int | None = None,
     general_chat: bool = False,
@@ -85,7 +86,11 @@ def iter_chat_stream_events(
 
     assistant_parts: list[str] = []
     summary_parts: list[str] = []
-    stream = asys.general_chat_stream(text, merged_history) if general_chat else asys.chat_stream(text, merged_history)
+    stream = (
+        asys.general_chat_stream(text, merged_history, selected_tools=selected_tools or [])
+        if general_chat
+        else asys.chat_stream(text, merged_history)
+    )
     for event in stream:
         if isinstance(event, dict):
             if event.get("type") == "delta":
@@ -134,6 +139,7 @@ def iter_chat_stream_events(
 def iter_general_chat_stream_events(
     message: str,
     history: List[Any] | None = None,
+    selected_tools: list[str] | None = None,
     user_id: str = "default",
     session_id: int | None = None,
 ) -> Iterator[dict]:
@@ -143,6 +149,7 @@ def iter_general_chat_stream_events(
         stock_code="",
         stock_name="",
         history=history,
+        selected_tools=selected_tools or [],
         user_id=user_id,
         session_id=session_id,
         general_chat=True,

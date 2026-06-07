@@ -18,12 +18,15 @@ from .event_adapter import final_text_from_result, stream_to_events
 from .llm_factory import create_chat_model, resolve_llm_settings
 from .middleware import handle_tool_errors
 from .observability import llm_done_event, llm_error_event, llm_start_event, start_timer
-from .schemas import RouteDecision
+from .schemas import AgentReport, EvidenceItem, RouteDecision
 from .sentiment import run_sentiment
-from .tools.current_time import current_time_query, current_time_tool
-from .tools.mx_data import mx_data_query, mx_data_tool
-from .tools.mx_search import mx_search_query, mx_search_tool
-from .tools.tavily_search import tavily_search_query, tavily_search_tool
+from .tool_registry import (
+    general_chat_tools,
+    optional_tool_context,
+    optional_tools_by_name,
+    query_registered_tool,
+    tool_registry_context,
+)
 
 
 COORD_DATA_MAX_CHARS = 2200
@@ -32,7 +35,7 @@ COORD_ADVISOR_MAX_CHARS = 1600
 COORD_MERGE_SECTION_MAX_CHARS = 2600
 COORD_MERGE_OUTPUT_CHARS_HINT = 1000
 GENERAL_CHAT_EXTRA_BODY = {"enable_thinking": False}
-GENERAL_CHAT_TOOLS = [current_time_tool, tavily_search_tool, mx_search_tool, mx_data_tool]
+GENERAL_CHAT_TOOLS = general_chat_tools()
 GENERAL_RESEARCH_MAX_CHARS = 4500
 AGENT_RESULT_CACHE_TTL_SECONDS = 600
 _AGENT_RESULT_CACHE: dict[tuple[str, str, str], tuple[float, str]] = {}
@@ -45,9 +48,13 @@ GENERAL_CHAT_PROMPT = (
     "tavily_search 用于联网搜索宏观、政策、行业、海外市场和跨市场信息；"
     "mx_search 用于搜索 A 股新闻、公告、研报和市场资讯；"
     "mx_data 用于查询 A 股行情、财务、估值和公司数据。"
+    "当用户显式启用 buffett 工具且问题包含 6 位 A 股股票代码时，"
+    "buffett 用于生成巴菲特价值投资框架评估。"
     "涉及最新行情、新闻、政策、行业景气、估值、财务数据、是否适合买入/配置时，"
     "必须先确认当前日期，且必须优先基于工具返回的信息回答；工具不可用或结果不足时，要明确说明信息缺口，不能编造数据。"
     "如果工具结果标注“可能滞后”或发布时间明显早于当前日期，不能把它当作最新结论。"
+    "当上下文中包含“工具预检上下文”时，最终回答不要复述工具调用过程或工具原文，"
+    "应优先按“结论、关键依据、风险点、信息缺口、观察条件”分层输出。"
     "如历史消息中包含用户投资偏好，必须结合风险承受度、投资风格、投资期限、"
     "目标收益、最大仓位、最大回撤和偏好/排除行业来判断。"
     "遇到“适合买吗/能不能买/值不值得关注”这类问题，先给明确结论，"
@@ -84,7 +91,7 @@ def coordinator_chat_stream(user_message: str, history: list | None, agent_syste
     code = stock_info.get("code", "")
     name = stock_info.get("name", "")
     if not code:
-        yield {"type": "thinking", "content": "请提供具体的股票代码或名称，我可以为您做更精准的分析。"}
+        yield _build_clarification_event(user_message, history or [], agents_to_call, stock_info)
         yield {"type": "done"}
         return
 
@@ -101,7 +108,7 @@ def coordinator_chat_stream(user_message: str, history: list | None, agent_syste
     if "advisor" in agents_to_call:
         yield {"type": "thinking", "content": "> 正在整合数据与舆情，生成投资参考...\n"}
         agent_results["advisor"] = run_advisor(
-            _build_advisor_input(agent_results, code, name),
+            _build_advisor_input(agent_results, code, name, _build_agent_reports(agent_results)),
             max_answer_chars=COORD_ADVISOR_MAX_CHARS,
         )
         yield {"type": "status", "content": "投资分析完成\n"}
@@ -115,10 +122,17 @@ def coordinator_chat_stream(user_message: str, history: list | None, agent_syste
     yield {"type": "done"}
 
 
-def coordinator_general_chat_stream(user_message: str, history: list | None = None) -> Iterator[dict]:
+def coordinator_general_chat_stream(
+    user_message: str,
+    history: list | None = None,
+    selected_tools: list[str] | None = None,
+) -> Iterator[dict]:
     """通用金融聊天：不进入股票 Agent 路由，直接走通用金融 LLM。"""
     yield {"type": "thinking", "content": "正在准备通用金融回答...\n"}
-    yield from _handle_general(user_message, history or [], {})
+    if selected_tools:
+        yield from _handle_general(user_message, history or [], {}, selected_tools=selected_tools or [])
+    else:
+        yield from _handle_general(user_message, history or [], {})
     yield {"type": "done"}
 
 
@@ -173,13 +187,102 @@ def _keyword_route(message: str) -> list[str]:
     return [agent for agent in order if agent in agents]
 
 
-def _build_advisor_input(agent_results: dict, code: str, name: str) -> str:
+def _build_clarification_event(message: str, history: list, agents_to_call: list[str], stock_info: dict) -> dict:
+    missing = []
+    questions = []
+    if not stock_info.get("code"):
+        missing.append("stock_code")
+        questions.append("请补充 6 位 A 股股票代码，例如 600519。")
+    if "advisor" in agents_to_call and not _has_preference_context(history):
+        questions.append("如果需要投资参考，也可以补充投资期限、风险承受度或仓位约束。")
+    content = "为了给出更准确的分析，需要先澄清：\n" + "\n".join(f"- {item}" for item in questions)
+    return {
+        "type": "thinking",
+        "stage": "clarification_needed",
+        "content": content,
+        "questions": questions,
+        "missing": missing,
+        "original_message": message,
+        "agents": agents_to_call,
+    }
+
+
+def _has_preference_context(history: list) -> bool:
+    for item in history or []:
+        if not isinstance(item, dict):
+            continue
+        content = str(item.get("content") or "")
+        if "用户投资偏好" in content or "风险承受" in content or "最大回撤" in content:
+            return True
+    return False
+
+
+def _build_agent_reports(agent_results: dict) -> list[AgentReport]:
+    reports = []
+    for agent_name in ("data", "sentiment", "advisor"):
+        text = (agent_results.get(agent_name) or "").strip()
+        if not text:
+            continue
+        reports.append(_text_to_agent_report(agent_name, text))
+    return reports
+
+
+def _text_to_agent_report(agent_name: str, text: str) -> AgentReport:
+    summary = _first_meaningful_line(text)
+    risks = _extract_lines_by_keywords(text, ["风险", "不确定", "压力", "回撤", "下行"])
+    gaps = _extract_lines_by_keywords(text, ["缺口", "不足", "未返回", "无法", "未配置", "失败", "暂无"])
+    confidence = 0.45 if gaps or "失败" in text else 0.72
+    evidence = [
+        EvidenceItem(
+            type=agent_name,
+            claim=truncate_at_natural_boundary(summary or text, 180, "..."),
+            source=agent_name,
+            confidence=confidence,
+        )
+    ]
+    return AgentReport(
+        agent=agent_name,
+        summary=truncate_at_natural_boundary(summary or text, 260, "..."),
+        evidence=evidence,
+        risks=risks[:5],
+        data_gaps=gaps[:5],
+        confidence=confidence,
+    )
+
+
+def _first_meaningful_line(text: str) -> str:
+    for raw in (text or "").splitlines():
+        line = raw.strip().strip("#*-:： ")
+        if line and not line.startswith("以上分析仅供参考"):
+            return line
+    return ""
+
+
+def _extract_lines_by_keywords(text: str, keywords: list[str]) -> list[str]:
+    lines = []
+    seen = set()
+    for raw in (text or "").splitlines():
+        line = raw.strip().strip("*- ")
+        if not line or len(line) < 4:
+            continue
+        if any(keyword in line for keyword in keywords) and line not in seen:
+            seen.add(line)
+            lines.append(truncate_at_natural_boundary(line, 160, "..."))
+    return lines
+
+
+def _build_advisor_input(agent_results: dict, code: str, name: str, reports: list[AgentReport]) -> str:
     parts = [f"请对股票 {name}({code}) 进行综合投资分析，以下是参考数据（可能已截断）：\n"]
+    if reports:
+        parts.append("## Supervisor 结构化上下文")
+        for report in reports:
+            parts.append(report.model_dump_json())
+        parts.append("")
     if "data" in agent_results:
         parts.append(f"## 数据分析结果\n{agent_results['data'][:COORD_MERGE_SECTION_MAX_CHARS]}\n")
     if "sentiment" in agent_results:
         parts.append(f"## 舆情分析结果\n{agent_results['sentiment'][:COORD_MERGE_SECTION_MAX_CHARS]}\n")
-    parts.append("请根据以上数据给出投资参考：核心观点、简要逻辑、风险提示；表述简练。")
+    parts.append("请根据以上数据给出投资参考：核心观点、关键证据、风险提示、信息缺口和可观察条件；表述简练。")
     return "\n".join(parts)
 
 
@@ -189,7 +292,17 @@ def _stream_aggregated_response(message: str, agent_results: dict, agents_to_cal
         yield {"type": "delta", "content": result_text}
         return
 
-    prompt = f"用户问题: {message}\n\n以下是各分析智能体针对 {name}({code}) 的输出，请整合为约 {COORD_MERGE_OUTPUT_CHARS_HINT} 字以内的结构化回答。\n"
+    reports = _build_agent_reports(agent_results)
+    prompt = (
+        f"用户问题: {message}\n\n"
+        f"以下是 Supervisor 对 {name}({code}) 的结构化证据和各分析智能体输出，"
+        f"请整合为约 {COORD_MERGE_OUTPUT_CHARS_HINT} 字以内的结构化回答。"
+        "必须包含：结论、关键依据、风险点、信息缺口、观察条件。\n"
+    )
+    if reports:
+        prompt += "\n## Supervisor 结构化上下文\n"
+        for report in reports:
+            prompt += report.model_dump_json() + "\n"
     for agent_type, text in agent_results.items():
         prompt += f"\n## {agent_type}\n{truncate_at_natural_boundary(text or '', COORD_MERGE_SECTION_MAX_CHARS, '...')}\n"
     try:
@@ -231,25 +344,41 @@ def _stream_aggregated_response(message: str, agent_results: dict, agents_to_cal
             yield {"type": "delta", "content": f"\n## {agent_type}\n{text}\n"}
 
 
-def _handle_general(message: str, history: list, stock_info: dict) -> Iterator[dict]:
+def _handle_general(
+    message: str,
+    history: list,
+    stock_info: dict,
+    selected_tools: list[str] | None = None,
+) -> Iterator[dict]:
     code = stock_info.get("code", "")
     name = stock_info.get("name", "")
     if code or name:
         stock_label = f"{name}({code})" if name else code
         yield {"type": "emotional", "content": f"我看到您提到了 {stock_label}。\n\n"}
     try:
+        selected_tools = _sanitize_selected_tools(selected_tools or [])
+        tools = GENERAL_CHAT_TOOLS + optional_tools_by_name(selected_tools)
         settings = resolve_llm_settings(temperature=0.3, max_tokens=1600)
         yield llm_start_event("chat.general", settings)
         started_at = start_timer()
         model = create_chat_model(streaming=True, settings=settings, extra_body=GENERAL_CHAT_EXTRA_BODY)
         agent = create_agent(
             model=model,
-            tools=GENERAL_CHAT_TOOLS,
+            tools=tools,
             system_prompt=GENERAL_CHAT_PROMPT,
             middleware=[handle_tool_errors],
         )
         messages = []
         messages.extend(compact_history(history, max_messages=6, max_chars=3000))
+        selected_context = optional_tool_context(selected_tools)
+        if selected_context:
+            messages.append(
+                {
+                    "role": "system",
+                    "content": selected_context
+                    + "\n用户已显式启用以上工具；当问题需要对应能力且输入满足要求时，应优先调用。",
+                }
+            )
         research_context = ""
         if _needs_general_research(message):
             yield {"type": "status", "content": "正在调用金融工具获取最新上下文...\n"}
@@ -270,7 +399,7 @@ def _handle_general(message: str, history: list, stock_info: dict) -> Iterator[d
             fallback_model = create_chat_model(streaming=False, settings=settings, extra_body=GENERAL_CHAT_EXTRA_BODY)
             fallback_agent = create_agent(
                 model=fallback_model,
-                tools=GENERAL_CHAT_TOOLS,
+                tools=tools,
                 system_prompt=GENERAL_CHAT_PROMPT,
                 middleware=[handle_tool_errors],
             )
@@ -307,27 +436,119 @@ def _stream_agent_chunks(agent, messages: list[dict]):
         )
 
 
+def _sanitize_selected_tools(selected_tools: list[str]) -> list[str]:
+    allowed = {"buffett"}
+    sanitized = []
+    seen = set()
+    for name in selected_tools or []:
+        normalized = (name or "").strip()
+        if normalized in allowed and normalized not in seen:
+            sanitized.append(normalized)
+            seen.add(normalized)
+    return sanitized
+
+
+def current_time_query() -> str:
+    return query_registered_tool("current_time")
+
+
+def tavily_search_query(query: str) -> str:
+    return query_registered_tool("tavily_search", query)
+
+
+def mx_search_query(query: str) -> str:
+    return query_registered_tool("mx_search", query)
+
+
+def mx_data_query(query: str) -> str:
+    return query_registered_tool("mx_data", query)
+
+
 def _build_general_research_context(message: str) -> str:
     if not _needs_general_research(message):
         return ""
 
     time_context = current_time_query()
+    query = _general_research_query(message)
+    tool_results = _run_general_research_queries(query, include_data=_needs_general_data_query(message))
     parts = [
         "## 工具预检上下文",
-        "以下内容来自外部工具，回答时优先引用这些信息；不足之处请明确说明。",
+        "以下内容来自外部工具的并行预检结果，仅供模型内部生成回答使用；不足之处请明确说明。",
+        tool_registry_context(["time", "web_search", "a_share_search", "a_share_data"]),
         time_context,
+        _build_general_research_summary(tool_results, include_data=_needs_general_data_query(message)),
     ]
-    query = _general_research_query(message)
     parts.append("\n### Tavily 联网搜索")
-    parts.append(tavily_search_query(query))
+    parts.append(tool_results.get("tavily_search", "Tavily 联网搜索未返回结果"))
     parts.append("\n### 东方财富资讯搜索")
-    parts.append(mx_search_query(query))
+    parts.append(tool_results.get("mx_search", "东方财富资讯搜索未返回结果"))
 
     if _needs_general_data_query(message):
         parts.append("\n### 东方财富金融数据")
-        parts.append(mx_data_query(query))
+        parts.append(tool_results.get("mx_data", "东方财富金融数据未返回结果"))
 
     return truncate_at_natural_boundary("\n".join(parts), GENERAL_RESEARCH_MAX_CHARS, "\n\n…（工具上下文已截断）")
+
+
+def _build_general_research_summary(tool_results: dict[str, str], include_data: bool) -> str:
+    labels = {
+        "tavily_search": "宏观/行业/联网信息",
+        "mx_search": "A股资讯/公告/研报",
+        "mx_data": "行情/估值/财务数据",
+    }
+    expected = ["tavily_search", "mx_search"]
+    if include_data:
+        expected.append("mx_data")
+
+    evidence = []
+    gaps = []
+    for name in expected:
+        text = (tool_results.get(name) or "").strip()
+        label = labels.get(name, name)
+        if not text or _looks_like_tool_gap(text):
+            gaps.append(f"- {label}: {truncate_at_natural_boundary(text or '未返回结果', 120, '...')}")
+            continue
+        evidence.append(f"- {label}: {truncate_at_natural_boundary(_first_meaningful_line(text) or text, 180, '...')}")
+
+    if not evidence:
+        evidence.append("- 暂无稳定可用的外部证据。")
+    if not gaps:
+        gaps.append("- 暂未识别到明确工具缺口；仍需注意数据时效性。")
+
+    return "\n".join(
+        [
+            "\n## 工具结构化摘要",
+            "### 可用证据",
+            *evidence,
+            "### 信息缺口",
+            *gaps,
+        ]
+    )
+
+
+def _looks_like_tool_gap(text: str) -> bool:
+    return any(keyword in (text or "") for keyword in ["错误", "异常", "未配置", "未返回", "查询失败", "未找到"])
+
+
+def _run_general_research_queries(query: str, include_data: bool) -> dict[str, str]:
+    jobs = {
+        "tavily_search": tavily_search_query,
+        "mx_search": mx_search_query,
+    }
+    if include_data:
+        jobs["mx_data"] = mx_data_query
+
+    results: dict[str, str] = {}
+    max_workers = max(1, min(len(jobs), 3))
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        futures = {pool.submit(func, query): name for name, func in jobs.items()}
+        for future in as_completed(futures):
+            name = futures[future]
+            try:
+                results[name] = future.result()
+            except Exception as exc:
+                results[name] = f"{name} 查询失败: {exc}"
+    return results
 
 
 def _needs_general_research(message: str) -> bool:

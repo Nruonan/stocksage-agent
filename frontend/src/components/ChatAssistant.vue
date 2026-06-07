@@ -47,6 +47,16 @@
 
     <div class="chat-actions">
       <span class="session-indicator">{{ sessionId ? `会话 #${sessionId}` : '新会话' }}</span>
+      <el-button
+        v-if="props.context === 'general'"
+        size="small"
+        :type="buffettToolEnabled ? 'danger' : 'info'"
+        :plain="!buffettToolEnabled"
+        @click="buffettToolEnabled = !buffettToolEnabled"
+        :disabled="isStreaming"
+      >
+        <el-icon><MagicStick /></el-icon> 巴菲特工具
+      </el-button>
       <el-button size="small" type="primary" plain @click="startNewChat" :disabled="isStreaming">
         新聊天
       </el-button>
@@ -68,8 +78,9 @@ export default { name: 'ChatAssistant' }
 </script>
 
 <script setup>
-import { ref, nextTick, watch, onMounted } from 'vue'
+import { computed, ref, nextTick, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
+import { MagicStick } from '@element-plus/icons-vue'
 import { streamRequest } from '@/api'
 import HistoryDrawer from './HistoryDrawer.vue'
 
@@ -91,6 +102,10 @@ const currentEmotion = ref('')
 const msgContainer = ref(null)
 const historyVisible = ref(false)
 const sessionId = ref(null)
+const buffettToolEnabled = ref(false)
+const selectedTools = computed(() =>
+  props.context === 'general' && buffettToolEnabled.value ? ['buffett'] : []
+)
 
 function buildGreetingText() {
   if (props.context === 'general') {
@@ -134,12 +149,41 @@ onMounted(() => {
 
 function renderContent(text) {
   if (!text) return ''
-  return text
+  const codeBlocks = []
+  let html = escapeHtml(text).replace(/```([\s\S]*?)```/g, (_, code) => {
+    const key = `__CODE_BLOCK_${codeBlocks.length}__`
+    codeBlocks.push(`<pre><code>${code.trim()}</code></pre>`)
+    return key
+  })
+
+  html = html
+    .replace(/^###\s+(.+)$/gm, '<h4>$1</h4>')
+    .replace(/^##\s+(.+)$/gm, '<h3>$1</h3>')
+    .replace(/^#\s+(.+)$/gm, '<h2>$1</h2>')
+    .replace(/^\s*&gt;\s?(.+)$/gm, '<blockquote>$1</blockquote>')
+    .replace(/^\s*[-*]\s+(.+)$/gm, '<li>$1</li>')
+    .replace(/^\s*(\d+)\.\s+(.+)$/gm, '<li>$1. $2</li>')
+    .replace(/(<li>[\s\S]*?<\/li>)(?!\s*<li>)/g, '<ul>$1</ul>')
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+    .replace(/\n{2,}/g, '<br><br>')
+    .replace(/\n/g, '<br>')
+
+  codeBlocks.forEach((block, idx) => {
+    html = html.replace(`__CODE_BLOCK_${idx}__`, block)
+  })
+  return html
+}
+
+function escapeHtml(text) {
+  return String(text)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
-    .replace(/\n/g, '<br>')
-    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
 }
 
 async function sendMessage() {
@@ -161,6 +205,7 @@ async function sendMessage() {
         message: text,
         stock_code: props.stockCode,
         stock_name: props.stockName,
+        selected_tools: selectedTools.value,
         session_id: sessionId.value,
         history: messages.value
           .slice(0, -1)
@@ -346,6 +391,70 @@ function scrollToBottom() {
 
 .msg-item.user .msg-text { background: #409eff; color: white; }
 .msg-item.assistant .msg-text { background: white; border: 1px solid #ebeef5; }
+
+.msg-text :deep(h2),
+.msg-text :deep(h3),
+.msg-text :deep(h4) {
+  margin: 8px 0 6px;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.msg-text :deep(h2) { font-size: 17px; }
+.msg-text :deep(h3) { font-size: 15px; }
+.msg-text :deep(h4) { font-size: 14px; }
+
+.msg-text :deep(ul) {
+  margin: 6px 0;
+  padding-left: 20px;
+}
+
+.msg-text :deep(li) {
+  margin: 3px 0;
+}
+
+.msg-text :deep(blockquote) {
+  margin: 8px 0;
+  padding: 6px 10px;
+  color: #606266;
+  background: #f5f7fa;
+  border-left: 3px solid #c0c4cc;
+  border-radius: 4px;
+}
+
+.msg-text :deep(pre) {
+  margin: 8px 0;
+  padding: 10px;
+  overflow-x: auto;
+  color: #e5e7eb;
+  background: #1f2937;
+  border-radius: 6px;
+  white-space: pre;
+}
+
+.msg-text :deep(code) {
+  padding: 1px 4px;
+  font-family: Consolas, Monaco, monospace;
+  font-size: 12px;
+  color: #d63384;
+  background: #f6f8fa;
+  border-radius: 4px;
+}
+
+.msg-text :deep(pre code) {
+  padding: 0;
+  color: inherit;
+  background: transparent;
+}
+
+.msg-text :deep(a) {
+  color: #337ecc;
+  text-decoration: none;
+}
+
+.msg-text :deep(a:hover) {
+  text-decoration: underline;
+}
 
 .msg-thinking {
   font-size: 12px;

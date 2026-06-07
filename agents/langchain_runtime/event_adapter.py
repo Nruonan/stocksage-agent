@@ -8,6 +8,8 @@ from typing import Any, Iterator
 def chunk_to_events(chunk: Any) -> list[dict]:
     """Map one LangChain stream chunk to StockSage UI events."""
     if not isinstance(chunk, dict):
+        if _is_tool_or_tool_call_message(chunk):
+            return []
         text = _message_text(chunk)
         return [{"type": "delta", "content": text}] if text else []
 
@@ -16,6 +18,8 @@ def chunk_to_events(chunk: Any) -> list[dict]:
 
     if chunk_type == "messages":
         token = data[0] if isinstance(data, (list, tuple)) and data else data
+        if _is_tool_or_tool_call_message(token):
+            return []
         text = _message_text(token)
         return [{"type": "delta", "content": text}] if text else []
 
@@ -25,7 +29,10 @@ def chunk_to_events(chunk: Any) -> list[dict]:
     if chunk_type == "custom" and data:
         return [{"type": "status", "content": str(data)}]
 
-    text = _message_text(data or chunk)
+    fallback_message = data or chunk
+    if _is_tool_or_tool_call_message(fallback_message):
+        return []
+    text = _message_text(fallback_message)
     return [{"type": "delta", "content": text}] if text else []
 
 
@@ -59,15 +66,30 @@ def _updates_to_events(data: Any) -> list[dict]:
         if not messages:
             continue
         message = messages[-1]
-        tool_calls = getattr(message, "tool_calls", None)
-        if tool_calls:
-            names = ", ".join(str(call.get("name", "")) for call in tool_calls if isinstance(call, dict))
-            events.append({"type": "status", "content": f"正在调用工具: {names or source}"})
+        if _has_tool_calls(message):
+            events.append({"type": "status", "content": "正在获取外部信息..."})
             continue
-        if source == "tools" or message.__class__.__name__.lower().endswith("toolmessage"):
-            text = _message_text(message)
-            events.append({"type": "status", "content": f"工具返回: {_shorten(text)}"})
+        if source == "tools" or _is_tool_message(message):
+            continue
     return events
+
+
+def _is_tool_or_tool_call_message(message: Any) -> bool:
+    return _is_tool_message(message) or _has_tool_calls(message)
+
+
+def _is_tool_message(message: Any) -> bool:
+    if message is None:
+        return False
+    class_name = message.__class__.__name__.lower()
+    if class_name.endswith("toolmessage"):
+        return True
+    message_type = getattr(message, "type", "")
+    return str(message_type).lower() == "tool"
+
+
+def _has_tool_calls(message: Any) -> bool:
+    return bool(getattr(message, "tool_calls", None))
 
 
 def _message_text(message: Any) -> str:
@@ -99,9 +121,3 @@ def _message_text(message: Any) -> str:
     if isinstance(message, str):
         return message
     return ""
-
-
-def _shorten(text: str, limit: int = 120) -> str:
-    t = (text or "").strip().replace("\n", " ")
-    return t if len(t) <= limit else t[:limit] + "..."
-
