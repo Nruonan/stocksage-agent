@@ -99,6 +99,7 @@ const isStreaming = ref(false)
 const streamingContent = ref('')
 const currentThinking = ref('')
 const currentEmotion = ref('')
+const traceBlocks = ref([])
 const msgContainer = ref(null)
 const historyVisible = ref(false)
 const sessionId = ref(null)
@@ -196,6 +197,7 @@ async function sendMessage() {
   streamingContent.value = ''
   currentThinking.value = ''
   currentEmotion.value = ''
+  traceBlocks.value = []
   scrollToBottom()
 
   try {
@@ -288,6 +290,9 @@ function handleChatEvent(event) {
     case 'status':
       currentThinking.value = event.content
       break
+    case 'trace':
+      appendTraceEvent(event)
+      break
     case 'telemetry':
       if (event.stage === 'llm_start') {
         currentThinking.value = `调用模型: ${event.provider}/${event.model}`
@@ -314,6 +319,7 @@ function handleChatEvent(event) {
 function clearChat() {
   messages.value = []
   streamingContent.value = ''
+  traceBlocks.value = []
   seedGreeting()
 }
 
@@ -323,7 +329,26 @@ function startNewChat() {
   streamingContent.value = ''
   currentThinking.value = ''
   currentEmotion.value = ''
+  traceBlocks.value = []
   seedGreeting()
+}
+
+function appendTraceEvent(event) {
+  const title = (event.title || '过程记录').trim()
+  const content = (event.content || '').trim()
+  if (!content) return
+  traceBlocks.value.push({ stage: event.stage || '', title, content })
+  const rendered = traceBlocks.value
+    .map((item, idx) => {
+      const body = item.content
+        .replace(/^\*\*.*?\*\*\s*\n?/, '')
+        .trim()
+      return `### ${idx + 1}. ${item.title}\n${body}`
+    })
+    .join('\n\n')
+  const traceSection = `## 过程记录\n${rendered}\n\n---\n\n`
+  streamingContent.value = streamingContent.value.replace(/^## 过程记录[\s\S]*?\n\n---\n\n/, '')
+  streamingContent.value = traceSection + streamingContent.value
 }
 
 function scrollToBottom() {
