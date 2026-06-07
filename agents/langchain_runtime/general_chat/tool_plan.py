@@ -20,6 +20,7 @@ class ToolPlanResult(BaseModel):
     steps: list[ToolStep] = Field(default_factory=list)
     entities: list[StockEntity] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
+    needs_sentiment_analysis: bool = False
     needs_clarification: bool = False
     clarification: str = ""
 
@@ -80,21 +81,12 @@ def build_tool_plan(decision: PlannerDecision, selected_tools: list[str] | None 
             )
         )
 
-    if decision.needs_sentiment:
-        steps.append(
-            ToolStep(
-                tool="sentiment_ai",
-                reason="需要基于已获取的新闻、公告、研报和行业 evidence 做舆情分析。",
-                depends_on=["mx_search", "tavily_search"],
-            )
-        )
-
     if decision.needs_advisor:
         steps.append(
             ToolStep(
                 tool="advisor",
                 reason="需要基于证据和用户偏好生成投资参考。",
-                depends_on=["mx_data", "mx_search", "tavily_search", "sentiment_ai"],
+                depends_on=["mx_data", "mx_search", "tavily_search"],
             )
         )
 
@@ -120,11 +112,17 @@ def build_tool_plan(decision: PlannerDecision, selected_tools: list[str] | None 
             steps=steps,
             entities=entities,
             gaps=[*gaps, f"无法确认股票代码: {', '.join(unresolved)}"],
+            needs_sentiment_analysis=decision.needs_sentiment,
             needs_clarification=True,
             clarification=f"我识别到 {', '.join(unresolved)}，但无法确认 6 位 A 股代码，请补充股票代码后再继续。",
         )
 
-    return ToolPlanResult(steps=_dedupe_steps(steps), entities=entities, gaps=gaps)
+    return ToolPlanResult(
+        steps=_dedupe_steps(steps),
+        entities=entities,
+        gaps=gaps,
+        needs_sentiment_analysis=decision.needs_sentiment,
+    )
 
 
 def _stock_label(entities: list[StockEntity]) -> str:

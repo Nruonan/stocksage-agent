@@ -47,8 +47,21 @@ def execute_tool_plan(
             for future in as_completed(futures):
                 results.append(future.result())
 
+    if plan.needs_sentiment_analysis:
+        results.append(
+            _execute_step(
+                ToolStep(
+                    tool="sentiment_ai",
+                    reason="基于已获取的新闻、公告、研报和行业 evidence 做舆情分析。",
+                ),
+                user_message,
+                tool_funcs,
+                results,
+            )
+        )
+
     for step in plan.steps:
-        if step.tool in {"sentiment_ai", "advisor", "buffett"}:
+        if step.tool in {"advisor", "buffett"}:
             results.append(_execute_step(step, user_message, tool_funcs, results))
 
     return results

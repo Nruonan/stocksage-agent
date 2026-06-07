@@ -355,8 +355,8 @@ def test_general_chat_pipeline_runs_sentiment_ai_on_existing_evidence(monkeypatc
         "current_time",
         "mx_search",
         "tavily_search",
-        "sentiment_ai",
     ]
+    assert plan.needs_sentiment_analysis is True
 
     class FakeStreamingModel:
         def stream(self, messages):
