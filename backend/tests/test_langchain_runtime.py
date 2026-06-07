@@ -267,6 +267,62 @@ def test_general_chat_tool_plan_resolves_name_and_blocks_unselected_buffett():
     assert any("未显式启用" in gap for gap in result.gaps)
 
 
+def test_general_chat_resolver_extracts_unique_stock_candidate():
+    from agents.langchain_runtime.general_chat.entity_resolution import (
+        CandidateStock,
+        resolve_stock_candidates,
+    )
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+
+    decision = PlannerDecision(
+        needs_stock_resolution=True,
+        needs_market_data=True,
+        stock_mentions=["长电"],
+        topic_type="stock_investment_judgement",
+        confidence=0.8,
+    )
+
+    result = resolve_stock_candidates(
+        "长电这个股票怎样",
+        decision,
+        candidate_lookup=lambda mention: [
+            CandidateStock(code="600584", name="长电科技", market="SH", confidence=0.92, source="fixture")
+        ],
+    )
+
+    assert result.needs_clarification is False
+    assert [(item.code, item.name) for item in result.entities] == [("600584", "长电科技")]
+
+
+def test_general_chat_resolver_requires_clarification_for_ambiguous_candidates():
+    from agents.langchain_runtime.general_chat.entity_resolution import (
+        CandidateStock,
+        resolve_stock_candidates,
+    )
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+
+    decision = PlannerDecision(
+        needs_stock_resolution=True,
+        needs_market_data=True,
+        stock_mentions=["长电"],
+        topic_type="stock_investment_judgement",
+        confidence=0.8,
+    )
+
+    result = resolve_stock_candidates(
+        "长电这个股票怎样",
+        decision,
+        candidate_lookup=lambda mention: [
+            CandidateStock(code="600584", name="长电科技", market="SH", confidence=0.84, source="fixture"),
+            CandidateStock(code="000000", name="长电相关候选", market="SZ", confidence=0.78, source="fixture"),
+        ],
+    )
+
+    assert result.needs_clarification is True
+    assert "请选择要分析的股票" in result.clarification
+    assert "长电科技(600584)" in result.clarification
+
+
 def test_general_chat_pipeline_builds_evidence_context_without_bound_agent_tools(monkeypatch):
     from agents.langchain_runtime.general_chat import pipeline
     from agents.langchain_runtime.general_chat.planner import PlannerDecision
@@ -323,6 +379,240 @@ def test_general_chat_pipeline_builds_evidence_context_without_bound_agent_tools
     assert "MX资讯: 贵州茅台公告" in system_context
     assert "advisor: 稳健观察" in system_context
     assert "MX数据: 600519 PE 25 ROE 30%" in captured["advisor_inputs"][0]
+
+
+def test_general_chat_pipeline_requires_tavily_for_stock_analysis_and_shows_web_sources(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.general_chat.entity_resolution import CandidateStock
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    captured = {"tavily_queries": []}
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+    decision = PlannerDecision(
+        needs_current_time=True,
+        needs_stock_resolution=True,
+        needs_market_data=True,
+        needs_financial_data=True,
+        needs_sentiment=True,
+        needs_advisor=True,
+        stock_mentions=["长电"],
+        topic_type="stock_investment_judgement",
+        confidence=0.91,
+    )
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            captured["messages"] = messages
+            yield _Token("综合回答")
+
+    def fake_tavily(query, max_results=None, time_range=None):
+        captured["tavily_queries"].append((query, max_results, time_range))
+        return (
+            "## Tavily 联网搜索结果\n"
+            "### 1. 长电科技最新公告\n"
+            "来源: https://example.com/news-1 | 相关度: 0.9\n"
+            "发布时间: 2026-06-07\n"
+            "公告摘要\n"
+        )
+
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+    monkeypatch.setattr(pipeline, "plan_general_chat", lambda *args, **kwargs: decision)
+    monkeypatch.setattr(
+        pipeline,
+        "lookup_stock_candidates",
+        lambda mention: [CandidateStock(code="600584", name="长电科技", market="SH", confidence=0.92, source="fixture")],
+    )
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(pipeline, "tavily_search_query", fake_tavily)
+    monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 长电科技公告")
+    monkeypatch.setattr(pipeline, "mx_data_query", lambda query: "MX数据: 600584 PE 35 ROE 12%")
+    monkeypatch.setattr(pipeline, "run_advisor", lambda prompt, max_answer_chars=None: "advisor: 结合偏好谨慎观察")
+
+    events = list(pipeline.general_chat_stream("长电这个股票怎样", [], selected_tools=[]))
+    text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
+    system_context = "\n".join(item["content"] for item in captured["messages"] if item["role"] == "system")
+
+    assert captured["tavily_queries"]
+    assert captured["tavily_queries"][0][1] == 5
+    assert "长电科技(600584)" in captured["tavily_queries"][0][0]
+    assert "https://example.com/news-1" in system_context
+    assert "## 网页来源" in text
+    assert "长电科技最新公告" in text
+
+
+def test_general_chat_pipeline_keeps_preferences_out_of_planner_but_in_final_answer(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    captured = {}
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+    preference_history = [
+        {"role": "system", "content": "用户投资偏好：低风险，长期持有，最大回撤 10%。"},
+        {"role": "assistant", "content": "上一轮回答"},
+    ]
+
+    def fake_plan(message, history, selected_tools):
+        captured["planner_history"] = history
+        return PlannerDecision(
+            needs_current_time=True,
+            needs_web_search=True,
+            stock_codes=["600584"],
+            topic_type="stock_investment_judgement",
+            confidence=0.9,
+        )
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            captured["final_messages"] = messages
+            yield _Token("综合回答")
+
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+    monkeypatch.setattr(pipeline, "plan_general_chat", fake_plan)
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(pipeline, "tavily_search_query", lambda query, max_results=None, time_range=None: "Tavily: 来源")
+
+    list(pipeline.general_chat_stream("600584 这个股票怎样", preference_history, selected_tools=[]))
+
+    planner_text = "\n".join(item.get("content", "") for item in captured["planner_history"])
+    final_text = "\n".join(item.get("content", "") for item in captured["final_messages"])
+    assert "用户投资偏好" not in planner_text
+    assert "用户投资偏好" in final_text
+
+
+def test_general_chat_pipeline_searches_gaps_before_final_answer(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    captured = {"tavily_queries": []}
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+    decision = PlannerDecision(
+        needs_current_time=True,
+        needs_web_search=True,
+        needs_market_data=True,
+        stock_codes=["000858"],
+        topic_type="stock_sentiment",
+        confidence=0.9,
+    )
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            captured["final_messages"] = messages
+            yield _Token("综合回答")
+
+    def fake_tavily(query, max_results=None, time_range=None):
+        captured["tavily_queries"].append(query)
+        if "信息缺口" in query:
+            return (
+                "## Tavily 联网搜索结果\n"
+                "### 1. 五粮液补充网页\n"
+                "来源: https://example.com/wly-gap | 相关度: 0.88\n"
+                "发布时间: 2026-06-07\n"
+                "补充了缺失的舆情信息\n"
+            )
+        return (
+            "## Tavily 联网搜索结果\n"
+            "### 1. 五粮液初始网页\n"
+            "来源: https://example.com/wly-initial | 相关度: 0.9\n"
+            "发布时间: 2026-06-07\n"
+            "初始网页信息\n"
+        )
+
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+    monkeypatch.setattr(pipeline, "plan_general_chat", lambda *args, **kwargs: decision)
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(pipeline, "tavily_search_query", fake_tavily)
+    monkeypatch.setattr(pipeline, "mx_data_query", lambda query: "金融数据查询异常: MX 数据失败")
+
+    events = list(pipeline.general_chat_stream("五粮液舆情怎么样", [], selected_tools=[]))
+    text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
+    final_context = "\n".join(item["content"] for item in captured["final_messages"] if item["role"] == "system")
+
+    assert len(captured["tavily_queries"]) == 2
+    assert "信息缺口" in captured["tavily_queries"][1]
+    assert "https://example.com/wly-gap" in final_context
+    assert "## 网页来源" in text
+    assert "五粮液补充网页" in text
+    assert "## 未获取数据" not in text
+
+
+def test_general_chat_pipeline_shows_unresolved_gaps_when_gap_search_fails(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    captured = {"tavily_queries": []}
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+    decision = PlannerDecision(
+        needs_current_time=True,
+        needs_web_search=True,
+        needs_market_data=True,
+        stock_codes=["000858"],
+        topic_type="stock_sentiment",
+        confidence=0.9,
+    )
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            captured["final_messages"] = messages
+            yield _Token("综合回答")
+
+    def fake_tavily(query, max_results=None, time_range=None):
+        captured["tavily_queries"].append(query)
+        if "信息缺口" in query:
+            return "Tavily 联网搜索异常: timeout"
+        return "Tavily: 初始网页"
+
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+    monkeypatch.setattr(pipeline, "plan_general_chat", lambda *args, **kwargs: decision)
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(pipeline, "tavily_search_query", fake_tavily)
+    monkeypatch.setattr(pipeline, "mx_data_query", lambda query: "金融数据查询异常: MX 数据失败")
+
+    events = list(pipeline.general_chat_stream("五粮液舆情怎么样", [], selected_tools=[]))
+    text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
+
+    assert len(captured["tavily_queries"]) == 2
+    assert "## 未获取数据" in text
+    assert "MX 数据失败" in text
 
 
 def test_general_chat_pipeline_runs_sentiment_ai_on_existing_evidence(monkeypatch):
