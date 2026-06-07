@@ -190,6 +190,202 @@ def test_current_time_tool_returns_shanghai_context(monkeypatch):
     assert "当前日期: 2026-06-06" in text
 
 
+def test_general_chat_planner_uses_semantic_json_for_synonyms(monkeypatch):
+    import json
+
+    from agents.langchain_runtime.general_chat import planner
+
+    captured = {}
+
+    class FakeModel:
+        def invoke(self, messages):
+            captured["messages"] = messages
+            return _Token(
+                json.dumps(
+                    {
+                        "needs_current_time": True,
+                        "needs_web_search": True,
+                        "needs_stock_resolution": True,
+                        "needs_market_data": True,
+                        "needs_financial_data": True,
+                        "needs_sentiment": True,
+                        "needs_advisor": True,
+                        "needs_buffett": False,
+                        "stock_mentions": ["贵州茅台"],
+                        "stock_codes": [],
+                        "topic_type": "stock_investment_judgement",
+                        "missing_fields": ["stock_code"],
+                        "confidence": 0.88,
+                        "reason": "上车属于投资判断，需要补代码并获取证据。",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+    monkeypatch.setattr(planner, "resolve_llm_settings", lambda **kwargs: object())
+    monkeypatch.setattr(planner, "create_chat_model", lambda **kwargs: FakeModel())
+
+    decision = planner.plan_general_chat("贵州茅台还能上车吗", [], selected_tools=[])
+
+    assert decision.needs_advisor is True
+    assert decision.needs_stock_resolution is True
+    assert decision.needs_market_data is True
+    assert decision.stock_mentions == ["贵州茅台"]
+    assert "上车" in captured["messages"][-1]["content"]
+
+
+def test_general_chat_tool_plan_resolves_name_and_blocks_unselected_buffett():
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+    from agents.langchain_runtime.general_chat.tool_plan import build_tool_plan
+
+    decision = PlannerDecision(
+        needs_current_time=True,
+        needs_web_search=True,
+        needs_stock_resolution=True,
+        needs_market_data=True,
+        needs_financial_data=True,
+        needs_sentiment=True,
+        needs_advisor=True,
+        needs_buffett=True,
+        stock_mentions=["贵州茅台"],
+        stock_codes=[],
+        topic_type="stock_investment_judgement",
+        confidence=0.9,
+    )
+
+    result = build_tool_plan(decision, selected_tools=[])
+    tool_names = [step.tool for step in result.steps]
+
+    assert result.entities[0].code == "600519"
+    assert "stock_resolver" in tool_names
+    assert "current_time" in tool_names
+    assert "mx_data" in tool_names
+    assert "mx_search" in tool_names
+    assert "tavily_search" in tool_names
+    assert "advisor" in tool_names
+    assert "buffett" not in tool_names
+    assert any("未显式启用" in gap for gap in result.gaps)
+
+
+def test_general_chat_pipeline_builds_evidence_context_without_bound_agent_tools(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    captured = {"advisor_inputs": []}
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+    decision = PlannerDecision(
+        needs_current_time=True,
+        needs_web_search=True,
+        needs_stock_resolution=False,
+        needs_market_data=True,
+        needs_financial_data=True,
+        needs_sentiment=True,
+        needs_advisor=True,
+        stock_codes=["600519"],
+        topic_type="stock_investment_judgement",
+        confidence=0.91,
+    )
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            captured["messages"] = messages
+            yield _Token("综合回答")
+
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+    monkeypatch.setattr(pipeline, "plan_general_chat", lambda *args, **kwargs: decision)
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(pipeline, "tavily_search_query", lambda query: "Tavily: 白酒行业最新政策")
+    monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 贵州茅台公告")
+    monkeypatch.setattr(pipeline, "mx_data_query", lambda query: "MX数据: 600519 PE 25 ROE 30%")
+    monkeypatch.setattr(
+        pipeline,
+        "run_advisor",
+        lambda prompt, max_answer_chars=None: captured["advisor_inputs"].append(prompt) or "advisor: 稳健观察",
+    )
+
+    events = list(pipeline.general_chat_stream("600519 贵不贵，还能上车吗", [], selected_tools=[]))
+    text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
+    system_context = "\n".join(item["content"] for item in captured["messages"] if item["role"] == "system")
+
+    assert "综合回答" in text
+    assert "## Evidence Context" in system_context
+    assert "MX数据: 600519 PE 25 ROE 30%" in system_context
+    assert "MX资讯: 贵州茅台公告" in system_context
+    assert "advisor: 稳健观察" in system_context
+    assert "MX数据: 600519 PE 25 ROE 30%" in captured["advisor_inputs"][0]
+
+
+def test_general_chat_pipeline_runs_sentiment_ai_on_existing_evidence(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+    from agents.langchain_runtime.general_chat.tool_plan import build_tool_plan
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    captured = {}
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+    decision = PlannerDecision(
+        needs_current_time=True,
+        needs_web_search=True,
+        needs_sentiment=True,
+        stock_codes=["300750"],
+        topic_type="stock_sentiment",
+        confidence=0.9,
+    )
+
+    plan = build_tool_plan(decision, selected_tools=[])
+    assert [step.tool for step in plan.steps] == [
+        "current_time",
+        "mx_search",
+        "tavily_search",
+        "sentiment_ai",
+    ]
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            captured["messages"] = messages
+            yield _Token("最终回答")
+
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+    monkeypatch.setattr(pipeline, "plan_general_chat", lambda *args, **kwargs: decision)
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 宁德时代出现负面新闻")
+    monkeypatch.setattr(pipeline, "tavily_search_query", lambda query: "Tavily: 新能源车行业承压")
+
+    def fake_sentiment_ai(query):
+        captured["sentiment_input"] = query
+        return "sentiment_ai: 舆情偏谨慎"
+
+    monkeypatch.setattr(pipeline, "run_sentiment_on_evidence", fake_sentiment_ai)
+
+    events = list(pipeline.general_chat_stream("300750 最近有没有雷", [], selected_tools=[]))
+    text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
+    system_context = "\n".join(item["content"] for item in captured["messages"] if item["role"] == "system")
+
+    assert "最终回答" in text
+    assert "MX资讯: 宁德时代出现负面新闻" in captured["sentiment_input"]
+    assert "Tavily: 新能源车行业承压" in captured["sentiment_input"]
+    assert "sentiment_ai: 舆情偏谨慎" in system_context
+
+
 def test_coordinator_merge_falls_back_when_stream_is_empty(monkeypatch):
     from agents.langchain_runtime import coordinator
     from agents.langchain_runtime.llm_factory import LLMSettings
@@ -513,15 +709,17 @@ def test_coordinator_general_chat_returns_visible_message_when_model_is_empty(mo
 
 def test_coordinator_general_chat_stream_skips_agent_routing(monkeypatch):
     from agents.langchain_runtime import coordinator
+    from agents.langchain_runtime.general_chat import pipeline
 
-    def fake_handle_general(message, history, stock_info):
+    def fake_general_chat_stream(user_message, history, selected_tools):
         yield {"type": "delta", "content": "通用金融回答"}
 
     def forbidden_select_agents(message, history):
         raise AssertionError("通用聊天不应进入股票 Agent 路由")
 
+    monkeypatch.delenv("GENERAL_CHAT_PIPELINE", raising=False)
     monkeypatch.setattr(coordinator, "_select_agents", forbidden_select_agents)
-    monkeypatch.setattr(coordinator, "_handle_general", fake_handle_general)
+    monkeypatch.setattr(pipeline, "general_chat_stream", fake_general_chat_stream)
 
     events = list(coordinator.coordinator_general_chat_stream("请说明当前市场风险", []))
 

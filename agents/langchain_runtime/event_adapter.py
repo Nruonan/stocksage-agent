@@ -70,6 +70,9 @@ def _updates_to_events(data: Any) -> list[dict]:
             events.append({"type": "status", "content": "正在获取外部信息..."})
             continue
         if source == "tools" or _is_tool_message(message):
+            text = _message_text(message)
+            if text:
+                events.append({"type": "status", "content": text})
             continue
     return events
 

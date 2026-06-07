@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Iterator
@@ -127,8 +128,19 @@ def coordinator_general_chat_stream(
     history: list | None = None,
     selected_tools: list[str] | None = None,
 ) -> Iterator[dict]:
-    """通用金融聊天：不进入股票 Agent 路由，直接走通用金融 LLM。"""
+    """通用金融聊天：不进入股票 Agent 路由。"""
     yield {"type": "thinking", "content": "正在准备通用金融回答...\n"}
+    if (os.getenv("GENERAL_CHAT_PIPELINE") or "v2").strip().lower() != "v1":
+        from agents.langchain_runtime.general_chat.pipeline import general_chat_stream
+
+        yield from general_chat_stream(
+            user_message=user_message,
+            history=history or [],
+            selected_tools=selected_tools or [],
+        )
+        yield {"type": "done"}
+        return
+
     if selected_tools:
         yield from _handle_general(user_message, history or [], {}, selected_tools=selected_tools or [])
     else:

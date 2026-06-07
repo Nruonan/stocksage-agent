@@ -1,0 +1,122 @@
+"""Semantic intent planning for general financial chat."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from agents.langchain_runtime.context import compact_history
+from agents.langchain_runtime.event_adapter import final_text_from_result
+from agents.langchain_runtime.llm_factory import create_chat_model, resolve_llm_settings
+
+from .entities import detect_known_stock_mentions, extract_stock_codes
+from .prompts import PLANNER_PROMPT
+
+
+class PlannerDecision(BaseModel):
+    needs_current_time: bool = False
+    needs_web_search: bool = False
+    needs_stock_resolution: bool = False
+    needs_market_data: bool = False
+    needs_financial_data: bool = False
+    needs_sentiment: bool = False
+    needs_advisor: bool = False
+    needs_buffett: bool = False
+    stock_mentions: list[str] = Field(default_factory=list)
+    stock_codes: list[str] = Field(default_factory=list)
+    topic_type: str = "general_finance"
+    missing_fields: list[str] = Field(default_factory=list)
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+    reason: str = ""
+
+
+def plan_general_chat(
+    message: str,
+    history: list[dict] | None = None,
+    selected_tools: list[str] | None = None,
+) -> PlannerDecision:
+    """Return a semantic tool plan decision. Falls back to strong signals if the model is unavailable."""
+    strong = strong_signal_decision(message, selected_tools=selected_tools)
+    try:
+        settings = resolve_llm_settings(temperature=0, max_tokens=700)
+        model = create_chat_model(streaming=False, settings=settings)
+        messages: list[dict[str, str]] = [{"role": "system", "content": PLANNER_PROMPT}]
+        messages.extend(compact_history(history or [], max_messages=4, max_chars=2000))
+        messages.append(
+            {
+                "role": "user",
+                "content": (
+                    f"用户问题：{message}\n"
+                    f"用户显式启用工具：{', '.join(selected_tools or []) or '无'}\n"
+                    "请输出工具规划 JSON。"
+                ),
+            }
+        )
+        result = model.invoke(messages)
+        decision = _parse_planner_json(final_text_from_result(result))
+        if decision is None:
+            return strong
+        return _merge_strong_signals(decision, strong, selected_tools=selected_tools)
+    except Exception:
+        return strong
+
+
+def strong_signal_decision(message: str, selected_tools: list[str] | None = None) -> PlannerDecision:
+    text = message or ""
+    codes = extract_stock_codes(text)
+    mentions = detect_known_stock_mentions(text)
+    date_terms = ["今天", "现在", "当前", "最近", "最新", "今年", "近期"]
+    explicit_time = any(term in text for term in date_terms)
+    return PlannerDecision(
+        needs_current_time=explicit_time,
+        needs_stock_resolution=bool(mentions and not codes),
+        needs_buffett="buffett" in set(selected_tools or []),
+        stock_mentions=mentions,
+        stock_codes=codes,
+        missing_fields=["stock_code"] if mentions and not codes else [],
+        confidence=0.45 if mentions or codes or explicit_time else 0.3,
+        reason="由强确定信号生成的 fallback 计划。",
+    )
+
+
+def _parse_planner_json(raw: str) -> PlannerDecision | None:
+    if not raw:
+        return None
+    text = raw.strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start >= 0 and end > start:
+        text = text[start : end + 1]
+    try:
+        parsed: Any = json.loads(text)
+        return PlannerDecision.model_validate(parsed)
+    except Exception:
+        return None
+
+
+def _merge_strong_signals(
+    decision: PlannerDecision,
+    strong: PlannerDecision,
+    selected_tools: list[str] | None = None,
+) -> PlannerDecision:
+    data = decision.model_dump()
+    data["needs_current_time"] = decision.needs_current_time or strong.needs_current_time
+    data["needs_stock_resolution"] = decision.needs_stock_resolution or strong.needs_stock_resolution
+    data["stock_codes"] = _dedupe([*decision.stock_codes, *strong.stock_codes])
+    data["stock_mentions"] = _dedupe([*decision.stock_mentions, *strong.stock_mentions])
+    if "buffett" not in set(selected_tools or []):
+        data["needs_buffett"] = False
+    return PlannerDecision.model_validate(data)
+
+
+def _dedupe(values: list[str]) -> list[str]:
+    seen = set()
+    result = []
+    for value in values:
+        normalized = (value or "").strip()
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            result.append(normalized)
+    return result
