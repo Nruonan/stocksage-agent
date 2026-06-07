@@ -144,7 +144,27 @@ def _merge_strong_signals(
     data["stock_mentions"] = _dedupe([*decision.stock_mentions, *strong.stock_mentions])
     if "buffett" not in set(selected_tools or []):
         data["needs_buffett"] = False
+    data = _repair_planner_consistency(data)
     return PlannerDecision.model_validate(data)
+
+
+def _repair_planner_consistency(data: dict[str, Any]) -> dict[str, Any]:
+    """Repair contradictory LLM plans without replacing semantic routing."""
+    target_type = data.get("target_type")
+    answer_mode = data.get("answer_mode")
+    topic_type = data.get("topic_type") or ""
+    has_stock_target = bool(data.get("stock_codes") or data.get("stock_mentions") or data.get("targets"))
+    is_single_stock_analysis = target_type == "single_stock" and (
+        answer_mode == "stock_analysis" or "stock" in topic_type or has_stock_target
+    )
+    if is_single_stock_analysis:
+        data["needs_current_time"] = True
+        data["needs_web_search"] = True
+        data["needs_market_data"] = True
+        data["needs_financial_data"] = True
+        data["needs_sentiment"] = True
+        data["needs_advisor"] = True
+    return data
 
 
 def _classify_target(text: str, codes: list[str], mentions: list[str]) -> tuple[str, list[str]]:

@@ -356,7 +356,7 @@ def test_general_chat_planner_llm_decides_stock_field_data_needs(monkeypatch):
     assert decision.topic_type == "stock_field_data_request"
 
 
-def test_general_chat_planner_does_not_override_llm_tool_needs_with_fallback_keywords(monkeypatch):
+def test_general_chat_planner_repairs_single_stock_analysis_missing_tool_needs(monkeypatch):
     import json
 
     from agents.langchain_runtime.general_chat import planner
@@ -368,7 +368,7 @@ def test_general_chat_planner_does_not_override_llm_tool_needs_with_fallback_key
                     {
                         "target_type": "single_stock",
                         "targets": ["300308"],
-                        "answer_mode": "chat",
+                        "answer_mode": "stock_analysis",
                         "needs_current_time": False,
                         "needs_web_search": False,
                         "needs_stock_resolution": False,
@@ -382,7 +382,7 @@ def test_general_chat_planner_does_not_override_llm_tool_needs_with_fallback_key
                         "topic_type": "general_chat",
                         "missing_fields": [],
                         "confidence": 0.8,
-                        "reason": "测试 LLM 成功时不被 fallback 覆盖。",
+                        "reason": "测试 LLM 漏填工具需求时做一致性修复。",
                     },
                     ensure_ascii=False,
                 )
@@ -393,9 +393,21 @@ def test_general_chat_planner_does_not_override_llm_tool_needs_with_fallback_key
 
     decision = planner.plan_general_chat("300308今年涨跌幅、当前股价、最新财报亏损多少", [], selected_tools=[])
 
-    assert decision.needs_market_data is False
-    assert decision.needs_financial_data is False
-    assert decision.needs_web_search is False
+    assert decision.needs_market_data is True
+    assert decision.needs_financial_data is True
+    assert decision.needs_web_search is True
+    assert decision.needs_advisor is True
+
+
+def test_general_chat_final_answer_prompt_requires_richer_data_driven_output():
+    from agents.langchain_runtime.general_chat.prompts import FINAL_ANSWER_PROMPT
+
+    assert "数据快照" in FINAL_ANSWER_PROMPT
+    assert "当前价" in FINAL_ANSWER_PROMPT
+    assert "今年以来" in FINAL_ANSWER_PROMPT
+    assert "最新报告期" in FINAL_ANSWER_PROMPT
+    assert "只列真实缺口" in FINAL_ANSWER_PROMPT
+    assert "不要泛泛写" in FINAL_ANSWER_PROMPT
 
 
 def test_general_chat_tool_plan_resolves_name_and_blocks_unselected_buffett():
@@ -691,6 +703,10 @@ def test_stock_resolver_supports_code_name_abbreviation_and_pinyin():
     by_short = lookup_stock_candidates("长电")
     by_pinyin = lookup_stock_candidates("changdiankeji")
     by_initials = lookup_stock_candidates("wly")
+    by_tuojing_name = lookup_stock_candidates("拓荆科技")
+    by_tuojing_code = lookup_stock_candidates("688072")
+    by_amec_name = lookup_stock_candidates("中微公司")
+    by_amec_short = lookup_stock_candidates("中微")
 
     assert by_code[0].code == "600584"
     assert by_code[0].name == "长电科技"
@@ -699,6 +715,12 @@ def test_stock_resolver_supports_code_name_abbreviation_and_pinyin():
     assert by_pinyin[0].code == "600584"
     assert by_initials[0].code == "000858"
     assert by_initials[0].name == "五粮液"
+    assert by_tuojing_name[0].code == "688072"
+    assert by_tuojing_name[0].name == "拓荆科技"
+    assert by_tuojing_code[0].name == "拓荆科技"
+    assert by_amec_name[0].code == "688012"
+    assert by_amec_name[0].name == "中微公司"
+    assert by_amec_short[0].code == "688012"
 
 
 def test_stock_resolver_ranks_exact_match_before_fuzzy_candidates():
@@ -726,6 +748,48 @@ def test_general_chat_resolver_resolves_code_with_local_stock_name():
 
     assert result.entities[0].code == "600584"
     assert result.entities[0].name == "长电科技"
+    assert result.needs_clarification is False
+
+
+def test_general_chat_resolver_resolves_tuojing_technology_name():
+    from agents.langchain_runtime.general_chat.entity_resolution import resolve_stock_candidates
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+
+    decision = PlannerDecision(
+        needs_stock_resolution=True,
+        needs_market_data=True,
+        needs_financial_data=True,
+        stock_mentions=["拓荆科技"],
+        topic_type="stock_investment_judgement",
+        confidence=0.8,
+    )
+
+    result = resolve_stock_candidates("分析一下拓荆科技这个股票，我想下周一买进", decision)
+
+    assert result.entities[0].code == "688072"
+    assert result.entities[0].name == "拓荆科技"
+    assert result.needs_clarification is False
+
+
+def test_general_chat_resolver_resolves_amec_name_without_suffix_noise():
+    from agents.langchain_runtime.general_chat.entity_resolution import extract_probable_stock_mentions, resolve_stock_candidates
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+
+    mentions = extract_probable_stock_mentions("分析一下中微公司今年的走势")
+    decision = PlannerDecision(
+        needs_stock_resolution=True,
+        needs_market_data=True,
+        needs_financial_data=True,
+        stock_mentions=mentions,
+        topic_type="stock_investment_judgement",
+        confidence=0.8,
+    )
+
+    result = resolve_stock_candidates("分析一下中微公司今年的走势", decision)
+
+    assert mentions == ["中微公司"]
+    assert result.entities[0].code == "688012"
+    assert result.entities[0].name == "中微公司"
     assert result.needs_clarification is False
 
 
@@ -785,6 +849,39 @@ def test_general_chat_pipeline_builds_evidence_context_without_bound_agent_tools
     assert "MX资讯: 贵州茅台公告" in system_context
     assert "advisor: 稳健观察" in system_context
     assert "结构化行情数据: 600519 PE 25 ROE 30%" in captured["advisor_inputs"][0]
+
+
+def test_general_chat_pipeline_uses_larger_final_answer_budget(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    captured = {}
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=2800,
+    )
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            yield _Token("最终回答")
+
+    def fake_resolve_llm_settings(**kwargs):
+        captured["settings_kwargs"] = kwargs
+        return settings
+
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", fake_resolve_llm_settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+
+    events = list(pipeline._stream_final_answer("300308怎么样", [], "## Evidence Context\n结构化行情数据"))
+    text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
+
+    assert captured["settings_kwargs"]["max_tokens"] >= 2800
+    assert "最终回答" in text
 
 
 def test_general_chat_pipeline_requires_tavily_for_stock_analysis_and_shows_web_sources(monkeypatch):
@@ -1771,6 +1868,253 @@ def test_general_chat_stream_service_uses_structured_market_data_evidence(monkey
     assert "当前价: 1179.99元" in system_context
     assert "今年以来涨跌幅: 93.44%" in system_context
     assert "已获取结构化实时数据" in text
+
+
+def test_general_chat_stream_repairs_underplanned_tuojing_stock_analysis(monkeypatch):
+    import json
+
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.llm_factory import LLMSettings
+    from app.services import chat_service, history_service, preference_service, record_service
+
+    captured = {"structured_queries": []}
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=2800,
+    )
+
+    class PlannerModel:
+        def invoke(self, messages):
+            return _Token(
+                json.dumps(
+                    {
+                        "target_type": "single_stock",
+                        "targets": ["拓荆科技"],
+                        "answer_mode": "stock_analysis",
+                        "needs_current_time": False,
+                        "needs_web_search": False,
+                        "needs_stock_resolution": True,
+                        "needs_market_data": False,
+                        "needs_financial_data": False,
+                        "needs_sentiment": False,
+                        "needs_advisor": False,
+                        "needs_buffett": False,
+                        "stock_mentions": ["拓荆科技"],
+                        "stock_codes": [],
+                        "topic_type": "stock_investment_judgement",
+                        "missing_fields": [],
+                        "confidence": 0.86,
+                        "reason": "故意漏填工具需求，验证一致性修复。",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+    class FinalModel:
+        def stream(self, messages):
+            captured["messages"] = messages
+            yield _Token("已读取拓荆科技结构化行情")
+
+    async def fake_session(**kwargs):
+        return {"success": True, "session": {"id": 505, "stock_code": None, "stock_name": None}}
+
+    async def fake_empty_context(**kwargs):
+        return []
+
+    async def fake_preference_context(db, user_id="default"):
+        return ""
+
+    async def fake_save_message(**kwargs):
+        return {"success": True, "message": {"id": 1}}
+
+    async def fake_save_analysis(**kwargs):
+        return {"success": True, "id": 606}
+
+    def fake_create_chat_model(*, streaming=True, **kwargs):
+        return FinalModel() if streaming else PlannerModel()
+
+    monkeypatch.delenv("GENERAL_CHAT_PIPELINE", raising=False)
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", fake_create_chat_model)
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(
+        pipeline,
+        "structured_market_data_query",
+        lambda query: captured["structured_queries"].append(query)
+        or "## 结构化个股数据\n股票代码: 688072\n### 行情数据\n拓荆科技实时行情",
+    )
+    monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 拓荆科技公告")
+    monkeypatch.setattr(pipeline, "tavily_search_query", lambda query, max_results=None, time_range=None: "Tavily: 拓荆科技网页")
+    monkeypatch.setattr(pipeline, "run_advisor", lambda prompt, max_answer_chars=None: "advisor: 已读取拓荆科技结构化数据")
+    monkeypatch.setattr(record_service, "get_or_create_conversation_session", fake_session)
+    monkeypatch.setattr(record_service, "get_recent_conversation_context_messages", fake_empty_context)
+    monkeypatch.setattr(record_service, "save_conversation_message", fake_save_message)
+    monkeypatch.setattr(preference_service, "get_preference_context", fake_preference_context)
+    monkeypatch.setattr(history_service, "get_chat_context_messages", fake_empty_context)
+    monkeypatch.setattr(history_service, "save_analysis", fake_save_analysis)
+
+    events = list(
+        chat_service.iter_general_chat_stream_events(
+            "分析一下拓荆科技这个股票，我想下周一买进",
+            history=[],
+            selected_tools=[],
+            user_id="u1",
+        )
+    )
+    traces = [event for event in events if event.get("type") == "trace"]
+
+    assert captured["structured_queries"]
+    assert "target_type=single_stock" in captured["structured_queries"][0]
+    assert "target=拓荆科技(688072)" in captured["structured_queries"][0]
+    assert any("structured_market_data" in event["payload"].get("tools", []) for event in traces if event.get("stage") == "tool_plan")
+
+
+def test_general_chat_stream_selection_reply_resumes_previous_stock_candidate(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.llm_factory import LLMSettings
+    from app.services import chat_service, history_service, preference_service, record_service
+
+    captured = {"structured_queries": []}
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=2800,
+    )
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            captured["messages"] = messages
+            yield _Token("已读取中微公司结构化行情")
+
+    async def fake_session(**kwargs):
+        return {"success": True, "session": {"id": 707, "stock_code": None, "stock_name": None}}
+
+    async def fake_empty_context(**kwargs):
+        return []
+
+    async def fake_preference_context(db, user_id="default"):
+        return ""
+
+    async def fake_save_message(**kwargs):
+        return {"success": True, "message": {"id": 1}}
+
+    async def fake_save_analysis(**kwargs):
+        return {"success": True, "id": 808}
+
+    history = [
+        {"role": "user", "content": "分析一下中微公司今年的走势"},
+        {
+            "role": "assistant",
+            "content": "我识别到 中微公司今年的走势，但存在多个可能的股票，请选择要分析的股票：\n1. 中微公司(688012) / SH",
+        },
+    ]
+
+    monkeypatch.delenv("GENERAL_CHAT_PIPELINE", raising=False)
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(
+        pipeline,
+        "structured_market_data_query",
+        lambda query: captured["structured_queries"].append(query)
+        or "## 结构化个股数据\n股票代码: 688012\n### 年内表现\n中微公司今年以来涨跌幅",
+    )
+    monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 中微公司公告")
+    monkeypatch.setattr(pipeline, "tavily_search_query", lambda query, max_results=None, time_range=None: "Tavily: 中微公司网页")
+    monkeypatch.setattr(pipeline, "run_advisor", lambda prompt, max_answer_chars=None: "advisor: 已读取中微公司结构化数据")
+    monkeypatch.setattr(record_service, "get_or_create_conversation_session", fake_session)
+    monkeypatch.setattr(record_service, "get_recent_conversation_context_messages", fake_empty_context)
+    monkeypatch.setattr(record_service, "save_conversation_message", fake_save_message)
+    monkeypatch.setattr(preference_service, "get_preference_context", fake_preference_context)
+    monkeypatch.setattr(history_service, "get_chat_context_messages", fake_empty_context)
+    monkeypatch.setattr(history_service, "save_analysis", fake_save_analysis)
+
+    events = list(chat_service.iter_general_chat_stream_events("1", history=history, selected_tools=[], user_id="u1"))
+    traces = [event for event in events if event.get("type") == "trace"]
+
+    assert captured["structured_queries"]
+    assert "target=中微公司(688012)" in captured["structured_queries"][0]
+    assert "question=中微公司(688012) 分析一下中微公司今年的走势" in captured["structured_queries"][0]
+    assert any("structured_market_data" in event["payload"].get("tools", []) for event in traces if event.get("stage") == "tool_plan")
+
+
+def test_general_chat_stream_selection_reply_uses_candidate_code_without_local_mapping(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.llm_factory import LLMSettings
+    from app.services import chat_service, history_service, preference_service, record_service
+
+    captured = {"structured_queries": []}
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=2800,
+    )
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            yield _Token("已读取候选股票结构化行情")
+
+    async def fake_session(**kwargs):
+        return {"success": True, "session": {"id": 909, "stock_code": None, "stock_name": None}}
+
+    async def fake_empty_context(**kwargs):
+        return []
+
+    async def fake_preference_context(db, user_id="default"):
+        return ""
+
+    async def fake_save_message(**kwargs):
+        return {"success": True, "message": {"id": 1}}
+
+    async def fake_save_analysis(**kwargs):
+        return {"success": True, "id": 1001}
+
+    history = [
+        {"role": "user", "content": "分析一下虚构公司今年的走势"},
+        {
+            "role": "assistant",
+            "content": "我识别到 虚构公司，但存在多个可能的股票，请选择要分析的股票：\n1. 虚构公司(688888) / SH",
+        },
+    ]
+
+    monkeypatch.delenv("GENERAL_CHAT_PIPELINE", raising=False)
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(
+        pipeline,
+        "structured_market_data_query",
+        lambda query: captured["structured_queries"].append(query) or "## 结构化个股数据\n股票代码: 688888",
+    )
+    monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 候选公告")
+    monkeypatch.setattr(pipeline, "tavily_search_query", lambda query, max_results=None, time_range=None: "Tavily: 候选网页")
+    monkeypatch.setattr(pipeline, "run_advisor", lambda prompt, max_answer_chars=None: "advisor: 已读取候选结构化数据")
+    monkeypatch.setattr(record_service, "get_or_create_conversation_session", fake_session)
+    monkeypatch.setattr(record_service, "get_recent_conversation_context_messages", fake_empty_context)
+    monkeypatch.setattr(record_service, "save_conversation_message", fake_save_message)
+    monkeypatch.setattr(preference_service, "get_preference_context", fake_preference_context)
+    monkeypatch.setattr(history_service, "get_chat_context_messages", fake_empty_context)
+    monkeypatch.setattr(history_service, "save_analysis", fake_save_analysis)
+
+    events = list(chat_service.iter_general_chat_stream_events("1", history=history, selected_tools=[], user_id="u1"))
+    traces = [event for event in events if event.get("type") == "trace"]
+
+    assert captured["structured_queries"]
+    assert "target=虚构公司(688888)" in captured["structured_queries"][0]
+    assert any("structured_market_data" in event["payload"].get("tools", []) for event in traces if event.get("stage") == "tool_plan")
 
 
 def test_buffett_stream_saves_report_to_history(monkeypatch):

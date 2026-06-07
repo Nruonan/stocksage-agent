@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Iterator
 
 from agents.langchain_runtime.advisor import run_advisor
@@ -42,12 +43,13 @@ def general_chat_stream(
     """Run the semantic general chat pipeline and emit existing NDJSON-compatible events."""
     history = history or []
     selected_tools = selected_tools or []
+    effective_message = _resolve_clarification_selection(user_message, history)
     yield {"type": "status", "stage": "planning", "content": "正在判断是否需要工具...\n"}
 
-    decision = plan_general_chat(user_message, _history_for_planner(history), selected_tools=selected_tools)
+    decision = plan_general_chat(effective_message, _history_for_planner(history), selected_tools=selected_tools)
     yield _trace_intent(decision)
     resolution = (
-        resolve_stock_candidates(user_message, decision, candidate_lookup=lookup_stock_candidates)
+        resolve_stock_candidates(effective_message, decision, candidate_lookup=lookup_stock_candidates)
         if decision.target_type == "single_stock"
         else _empty_resolution()
     )
@@ -70,7 +72,7 @@ def general_chat_stream(
         yield {"type": "status", "stage": "tool_execution", "content": "正在获取并汇总金融证据...\n"}
     tool_results = execute_tool_plan(
         plan,
-        user_message,
+        effective_message,
         {
             "current_time": lambda _: current_time_query(),
             "structured_market_data": structured_market_data_query,
@@ -87,7 +89,7 @@ def general_chat_stream(
     if unresolved_gaps:
         yield {"type": "status", "stage": "gap_search", "content": "正在补充检索信息缺口...\n"}
         yield _trace_gap_search(unresolved_gaps)
-        supplemental_results = _search_gaps_with_tavily(user_message, unresolved_gaps)
+        supplemental_results = _search_gaps_with_tavily(effective_message, unresolved_gaps)
         supplemental_evidence = build_evidence(supplemental_results, [])
         evidence.extend(supplemental_evidence)
         if _has_successful_supplemental_web_evidence(supplemental_evidence):
@@ -98,7 +100,7 @@ def general_chat_stream(
     evidence_context = format_evidence_context(evidence, unresolved_gaps)
 
     yield {"type": "status", "stage": "evidence_merge", "content": "正在生成综合回答...\n"}
-    yield from _stream_final_answer(user_message, history, evidence_context)
+    yield from _stream_final_answer(effective_message, history, evidence_context)
     source_text = format_web_sources_for_chat(evidence)
     gap_text = format_data_gaps_for_chat([], unresolved_gaps)
     if source_text:
@@ -281,9 +283,54 @@ def _history_for_planner(history: list) -> list:
     return [item for item in history or [] if not (isinstance(item, dict) and item.get("role") == "system")]
 
 
+def _resolve_clarification_selection(user_message: str, history: list) -> str:
+    selection = (user_message or "").strip()
+    if not re.fullmatch(r"[1-5]", selection):
+        return user_message
+    choice = int(selection)
+    last_assistant_idx = -1
+    selected_label = ""
+    for idx in range(len(history or []) - 1, -1, -1):
+        item = history[idx]
+        if not isinstance(item, dict) or item.get("role") != "assistant":
+            continue
+        content = item.get("content") or ""
+        if "请选择要分析的股票" not in content:
+            continue
+        selected_label = _candidate_label_from_clarification(content, choice)
+        if selected_label:
+            last_assistant_idx = idx
+            break
+    if not selected_label:
+        return user_message
+    original_question = _previous_user_question(history, last_assistant_idx)
+    if original_question:
+        return f"{selected_label} {original_question}"
+    return selected_label
+
+
+def _candidate_label_from_clarification(content: str, choice: int) -> str:
+    pattern = rf"^\s*{choice}\.\s*([\u4e00-\u9fa5A-Za-z0-9·\s]+)\(((?:00|30|60|68)\d{{4}})\)"
+    for line in (content or "").splitlines():
+        match = re.search(pattern, line)
+        if match:
+            name = re.sub(r"\s+", "", match.group(1))
+            code = match.group(2)
+            return f"{name}({code})"
+    return ""
+
+
+def _previous_user_question(history: list, before_idx: int) -> str:
+    for idx in range(before_idx - 1, -1, -1):
+        item = history[idx]
+        if isinstance(item, dict) and item.get("role") == "user":
+            return (item.get("content") or "").strip()
+    return ""
+
+
 def _stream_final_answer(user_message: str, history: list, evidence_context: str) -> Iterator[dict]:
     try:
-        settings = resolve_llm_settings(temperature=0.3, max_tokens=1600)
+        settings = resolve_llm_settings(temperature=0.3, max_tokens=60000)
         yield llm_start_event("chat.general.pipeline", settings)
         started_at = start_timer()
         messages = [{"role": "system", "content": FINAL_ANSWER_PROMPT}]

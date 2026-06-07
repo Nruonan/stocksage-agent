@@ -35,7 +35,7 @@ def resolve_stock_candidates(
     mentions = _dedupe([*getattr(decision, "stock_mentions", []), *extract_probable_stock_mentions(message)])
 
     if codes:
-        return StockResolutionResult(entities=_entities_for_codes(codes), candidates=[])
+        return StockResolutionResult(entities=_entities_for_codes(codes, message), candidates=[])
 
     if not mentions:
         return StockResolutionResult()
@@ -115,12 +115,15 @@ def _clean_mention(value: str) -> str:
     stop_words = {"这个", "股票", "帮我", "一下", "分析", "看看"}
     for word in stop_words:
         value = value.replace(word, "")
+    for marker in ["今年", "走势", "趋势", "我想", "下周", "买进", "买入", "怎么样", "怎么看"]:
+        if marker in value:
+            value = value.split(marker, 1)[0]
     if len(value) < 2:
         return ""
     return value[:12]
 
 
-def _entities_for_codes(codes: list[str]) -> list[StockEntity]:
+def _entities_for_codes(codes: list[str], text: str = "") -> list[StockEntity]:
     entities: list[StockEntity] = []
     seen = set()
     for code in codes:
@@ -139,8 +142,16 @@ def _entities_for_codes(codes: list[str]) -> list[StockEntity]:
                 )
             )
         else:
-            entities.append(StockEntity(code=normalized, name="", confidence=1.0, source="code"))
+            entities.append(StockEntity(code=normalized, name=_name_near_code(text, normalized), confidence=1.0, source="code"))
     return entities
+
+
+def _name_near_code(text: str, code: str) -> str:
+    pattern = rf"([\u4e00-\u9fa5A-Za-z0-9·]{{2,20}})[（(]{re.escape(code)}[）)]"
+    match = re.search(pattern, text or "")
+    if not match:
+        return ""
+    return _clean_mention(match.group(1))
 
 
 def _dedupe(values: list[str]) -> list[str]:
