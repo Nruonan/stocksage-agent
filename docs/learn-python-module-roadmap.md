@@ -1,326 +1,297 @@
-# 基于 learn.md 的 Python 功能模块扩展建议
+# 基于当前项目的 Python 功能模块优先级与优化路线
 
 ## 来源与约束
 
-- 本文来源：`learn.md` 与当前项目 `README.md`、后端 API/Service/Agent 目录结构。
-- 适配目标：当前项目是「智能股票分析助手」，技术主线为 FastAPI + LangChain + Python services + Vue 前端。
-- 实现约束：所有后端能力只用 Python 实现。`learn.md` 中涉及 Go/gRPC/Proto 的部分，不作为当前项目实现路径；如有对应能力，统一改为 FastAPI route、Python service、LangChain tool、后台任务或本地数据模块。
-- 文档目的：筛选可加入当前项目的功能模块，给出优先级、落地方式、影响范围与回滚思路。
-- 数据库设计参考：详见 `docs/database-records-design.md`。本文中的新增表名除 `analysis_history`、`analysis_reports`、`user_preferences` 外，均为规划表，不代表当前已实现。
+- 本文来源：`learn.md`、`README.md`、`backend/app/`、`agents/langchain_runtime/`、`frontend/src/` 与 `docs/database-records-design.md` 的当前实现。
+- 适配目标：当前项目是「智能股票分析助手」，技术主线为 FastAPI + PostgreSQL + LangChain + Python services + Vue3 前端。
+- 实现约束：后端新增能力继续使用 Python 实现。`learn.md` 中的 Go/gRPC/Proto、Milvus、Neo4j、多租户平台化方案只作为能力参考，不作为当前项目的直接迁移路径。
+- 文档目标：重新评估模块优先级，给出可落地的优化功能、影响范围、存储策略、风险与回滚方式。
+- 当前判断：项目已经具备登录注册、用户偏好、会话表、消息表、分析任务表、流式事件表、最终产物表、历史记录表、文件缓存、Agent 工具注册和通用聊天 planner/executor。因此后续优先级应从「新增基础设施」转向「补齐投研闭环、提升数据可信度、增强检索和复盘能力」。
 
 ## 当前项目能力基线
 
-当前项目已具备以下能力：
+| 能力 | 当前实现 | 状态判断 |
+| --- | --- | --- |
+| 用户认证 | `backend/app/api/auth.py`、`auth_service.py`、`dependencies/auth.py`、`frontend/src/store/useAuth.js` | 已实现，可继续做细化权限 |
+| 用户偏好 | `preferences.py`、`preference_service.py`、`UserPreference` | 已实现，并已注入聊天上下文 |
+| 会话记录 | `conversation_sessions`、`conversation_messages`、`record_service.py` | 已实现基础存储 |
+| 分析任务追踪 | `analysis_runs`、`analysis_events`、`analysis_artifacts` | 已实现基础表与保存服务 |
+| 聚合历史 | `analysis_history`、`history_service.py`、`HistoryDrawer.vue` | 已实现，但搜索能力不足 |
+| 行情与财务 | `market.py`、`financial.py`、对应 service、妙想 `mx-data` | 已实现，需加质量校验 |
+| 新闻与舆情 | `news.py`、`sentiment.py`、`mx-search`、`tavily_search` | 已实现，需加证据质量与知识沉淀 |
+| 通用聊天 | `general_chat/planner.py`、`executor.py`、`pipeline.py`、`evidence.py` | 已实现，需增强上下文引用和可追踪性 |
+| AI 分析 | `data_analysis.py`、`sentiment.py`、`buffett.py` | 已实现流式输出与部分事件记录 |
+| 文件缓存 | `stock_file_cache.py`、`cache_api.py` | 已实现 grep 风格缓存搜索 |
+| 智能选股 | `screener_service.py`、`skills/智能选股` | 已实现 |
+| 自选股 | `watchlist_service.py`、`skills/自选股管理` | 已实现 |
+| 模拟交易 | `simulation_service.py`、`skills/模拟组合管理` | 已实现 |
 
-| 能力 | 当前实现 |
-| --- | --- |
-| 行情与财务数据 | `backend/app/api/market.py`、`financial.py` 与对应 service |
-| 新闻与舆情 | `news.py`、`sentiment.py`、`agents/langchain_runtime/sentiment.py` |
-| AI 数据分析 | `data_analysis.py`、`agents/langchain_runtime/data_analysis.py` |
-| AI 对话协调 | `chat.py`、`agents/langchain_runtime/coordinator.py` |
-| 巴菲特反思评估 | `buffett.py`、`agents/langchain_runtime/buffett.py` |
-| 智能选股 | `screener.py`、`screener_service.py` |
-| 自选股与模拟交易 | `watchlist.py`、`simulation.py` |
-| 历史记录 | `history.py`、`history_service.py` |
-| 本地文件缓存 | `cache_api.py`、`stock_file_cache.py` |
-| 用户偏好 | `preferences.py`、`preference_service.py` |
+## 当前主要缺口
 
-因此，新增功能应优先围绕「投研工作流增强」「数据质量」「历史与知识沉淀」「策略验证」展开，而不是照搬 `learn.md` 的企业级多服务平台。
+| 缺口 | 表现 | 后续影响 |
+| --- | --- | --- |
+| 数据可信度不足 | 行情、财务、资讯返回前缺少统一质量评分、异常字段说明和时效判断 | AI 结论容易被脏数据影响 |
+| 历史记录可检索性弱 | `analysis_history` 只能列表/详情，文件缓存搜索和数据库历史搜索分离 | 用户难以复盘历史分析和对话 |
+| 技术分析能力缺失 | README 未来计划中的 MACD/KDJ/RSI/BOLL 尚未落地 | 股票分析页缺少低成本高频功能 |
+| 会话洞察浅 | 已有会话消息和偏好，但缺少稳定的会话摘要、关注标的、风险偏好变更记录 | 聊天上下文会变长，长期个性化不足 |
+| 分析任务未完全统一 | `analysis_runs/events/artifacts` 已有，但各 AI 流式入口接入程度不一致 | 历史、下载、追踪、复盘体验不统一 |
+| 策略验证不足 | 已有模拟交易，但没有回测和组合层面的风险收益分析 | 用户只能看静态分析，不能验证假设 |
+| 预警能力缺失 | 偏好中已有提醒阈值字段，但没有规则、事件和仪表盘提醒闭环 | 自选股风险无法主动暴露 |
+| 知识沉淀不足 | 新闻、研报、公告多为即时查询，没有文档级入库、分块和复用 | DeepResearch 和聊天缺少长期证据库 |
 
-## 可新增模块总览
+## 重新评估后的模块优先级
 
-| 优先级 | 模块 | 从 learn.md 映射的能力 | Python 落地方式 | 是否需要存数据库 | 推荐程度 |
-| --- | --- | --- | --- | --- | --- |
-| P0 | 深度投研任务 DeepResearch | DeepResearch、多步推理与验证 | LangChain workflow + FastAPI stream | 必须 | 强烈推荐 |
-| P0 | 会话洞察与投资记忆 | Memory、会话洞察 | SQLAlchemy + JSON/DB summary + coordinator context | 必须 | 强烈推荐 |
-| P0 | 历史记录全文检索 | RAG/BM25/知识库查询 | Python BM25/SQLite FTS/本地索引 | 必须 | 强烈推荐 |
-| P0 | 数据质量检查 | Quality Service | Python quality service + API | 建议 | 强烈推荐 |
-| P1 | 技术指标分析 | 数据分析、特征工程 | pandas 计算 MACD/KDJ/RSI/BOLL | 建议 | 推荐 |
-| P1 | 策略回测引擎 | 数据应用、模型评估 | Python backtesting service | 必须 | 推荐 |
-| P1 | 投资组合优化 | ML Service、决策建议 | scipy/numpy/pandas 或纯 numpy | 建议 | 推荐 |
-| P1 | 事件驱动风险预警 | 自动数据收集、质量流水线 | APScheduler/asyncio 后台任务 | 必须 | 推荐 |
-| P1 | 研报/公告/新闻知识库 | 文档处理、RAG | Python document parser + local retrieval | 必须 | 推荐 |
-| P2 | 知识图谱化投研 | Knowledge Graph | Python graph model + NetworkX/Neo4j 可选 | 必须 | 选择性推荐 |
-| P2 | 数据标注与智能打标 | Annotation、智能打标 | Python label service + LLM classifier | 必须 | 选择性推荐 |
-| P2 | 评测系统 | Evaluation Service | Python eval runner + report | 必须 | 选择性推荐 |
-
-## 数据库存储要求总览
-
-落库分为三类：
-
-- **必须**：没有数据库就无法追踪状态、恢复历史、作为对话上下文或复盘结果。
-- **建议**：可以实时计算，但为了缓存、复用、对话引用或减少外部 API 消耗，推荐保存快照。
-- **可选**：只适合临时调试或纯展示，不作为长期核心数据。
-
-| 模块 | 落库等级 | 短期可用表 | 长期推荐表 | 需要保存的核心记录 |
-| --- | --- | --- | --- | --- |
-| 深度投研任务 DeepResearch | 必须 | `analysis_history(type=research)` | `analysis_runs`、`analysis_events`、`analysis_artifacts`、`conversation_context_refs` | 任务状态、每步推理/工具事件、最终 Markdown/JSON 报告、引用来源 |
-| 会话洞察与投资记忆 | 必须 | `analysis_history(type=chat)`、`data/memory/*.json` | `conversation_sessions`、`conversation_messages`、`conversation_context_refs`、可扩展 `session_insights` | 用户消息、助手回复、会话摘要、关注股票、偏好与上下文引用 |
-| 历史记录全文检索 | 必须 | `analysis_history` | `analysis_artifacts`、FTS/search index 表 | 历史内容、标题、股票、类型、命中片段索引 |
-| 数据质量检查 | 建议 | 可先写入 `analysis_history` 报告正文 | `quality_check_results` | 数据源、检查项、质量分、异常字段、时效性 |
-| 技术指标分析 | 建议 | 可先不落库或写入缓存文件 | `technical_indicator_snapshots`、`stock_feature_snapshots` | 指标名称、周期、计算参数、指标序列摘要 |
-| 策略回测引擎 | 必须 | `analysis_history(type=backtest)` | `backtest_runs`、`backtest_trades`、`analysis_artifacts` | 回测参数、收益率、回撤、胜率、交易明细、报告 |
-| 投资组合优化 | 建议 | `analysis_history(type=portfolio_optimization)` | `portfolio_optimization_runs`、`portfolio_allocations` | 输入持仓/自选股、风险约束、推荐权重、组合指标 |
-| 事件驱动风险预警 | 必须 | `analysis_history(type=alert)` | `alert_rules`、`alert_events` | 预警规则、触发记录、严重等级、证据来源、处理状态 |
-| 研报/公告/新闻知识库 | 必须 | `analysis_history` 或文件缓存 | `knowledge_documents`、`knowledge_chunks`、`analysis_artifacts` | 文档元信息、正文分块、来源、股票/行业标签 |
-| 知识图谱化投研 | 必须 | 不建议只靠 `analysis_history` | `stock_graph_nodes`、`stock_graph_edges` | 公司、行业、股东、事件、风险因素及关系 |
-| 数据标注与智能打标 | 必须 | 可先把标签写进 `analysis_history` 正文 | `tags`、`tag_assignments` | 标签定义、打标对象、置信度、来源规则/模型 |
-| 评测系统 | 必须 | `analysis_history(type=evaluation)` | `evaluation_runs`、`evaluation_metrics`、`evaluation_cases` | 评测集、指标、模型输出、评分、失败样例 |
-
-短期实现建议：优先让 AI 舆情、AI 数据分析、巴菲特评估、聊天都写入现有 `analysis_history`，再逐步引入多表结构。长期实现建议以 `docs/database-records-design.md` 中的会话表、消息表、分析任务表、事件表、产物表、上下文引用表为主。
+| 优先级 | 模块 | 目标 | 推荐程度 | 主要复用 |
+|-----| --- | --- | --- | --- |
+| P0  | 数据质量检查 | 给行情、财务、新闻、缓存数据增加质量评分和异常提示 | 强烈推荐 | `market_service.py`、`financial_service.py`、`news_service.py`、`stock_file_cache.py` |
+| P0  | 历史记录全文检索 | 统一搜索历史分析、对话、最终产物和文件缓存 | 强烈推荐 | `analysis_history`、`analysis_artifacts`、`cache_api.py` |
+| P0  | 会话洞察与投资记忆 | 从会话和历史中提取关注标的、主题、偏好变化和待跟踪问题 | 强烈推荐 | `conversation_messages`、`analysis_history`、`preference_service.py` |
+| P1  | 技术指标分析 | 补齐 MACD/KDJ/RSI/BOLL 等股票分析页高频能力 | 推荐 | `market_service.py`、`StockAnalysis.vue`、ECharts |
+| P1  | 分析任务统一追踪 | 让舆情、数据分析、巴菲特、聊天都稳定写入 run/event/artifact | 推荐 | `record_service.py`、`StreamOutput.vue`、`HistoryDrawer.vue` |
+| P1  | 事件驱动风险预警 | 监控自选股价格异动、新闻负面、财务异常和偏好阈值 | 推荐 | `watchlist_service.py`、`news_service.py`、`UserPreference` |
+| P1  | 策略回测引擎 | 验证均线、RSI、估值阈值等简单策略 | 推荐 | `market_service.py`、`simulation_service.py` |
+| P1  | 投资组合优化 | 基于自选股/模拟持仓输出仓位、集中度和风险贡献建议 | 推荐 | `watchlist_service.py`、`simulation_service.py` |
+| P2  | 研报/公告/新闻知识库 | 将资讯文本入库、分块、标签化，服务聊天和 DeepResearch | 选择性推荐 | `news_service.py`、`analysis_artifacts` |
+| P2  | DeepResearch 投研任务 | 多步骤研究、证据交叉验证、报告产物沉淀 | 选择性推荐 | `general_chat`、`record_service.py`、`analysis_artifacts` |
+| P2  | 数据标注与智能打标 | 给新闻、历史分析、股票池打标签 | 选择性推荐 | `analysis_history`、知识库模块 |
+| P2  | 评测系统 | 评估 Agent 输出、检索质量和工具调用稳定性 | 工程质量阶段推荐 | `backend/tests`、fixtures、历史样例 |
+| P3  | 知识图谱化投研 | 构建公司、行业、股东、事件、风险关系网络 | 暂缓 | 知识库、标签体系 |
 
 ## P0 模块建议
 
-### 1. 深度投研任务 DeepResearch
+### 1. 数据质量检查
 
-**目标**：把当前单次 AI 舆情、AI 数据分析、巴菲特评估升级为可追踪的多步骤投研任务。
-
-**关键能力**：
-
-- 自动拆解问题，例如「分析贵州茅台未来 3 个月投资风险」拆成行情、财务、新闻、行业、估值、风险、结论。
-- 每一步记录输入、工具调用、结果摘要与置信度。
-- 支持 NDJSON/SSE 流式输出，前端沿用现有 `StreamOutput.vue`。
-- 最终生成结构化报告：结论、证据、分歧点、风险、后续观察指标。
-
-**Python 实现路径**：
-
-- 新增 `agents/langchain_runtime/deep_research.py`
-- 新增 `backend/app/services/research_service.py`
-- 新增 `backend/app/api/research.py`
-- 在 coordinator 中把复杂研究类问题路由到 `deep_research`
-- 持久化结果到现有历史记录表，新增 `type=research`
-
-**依赖**：现有 LangChain、行情/财务/新闻工具、历史记录服务。
-
-**数据库存储要求**：必须落库。短期写入 `analysis_history(type=research)`，保存最终报告；长期写入 `analysis_runs` 记录任务状态，`analysis_events` 记录每步流式事件，`analysis_artifacts` 保存最终 Markdown/JSON 报告，`conversation_context_refs` 记录本次研究引用了哪些历史记录和数据来源。
-
-**风险**：LLM 调用成本上升；需要控制最大步骤数和上下文长度。
-
-**回滚**：移除新增 router 注册，保留历史记录不影响现有功能。
-
-### 2. 会话洞察与投资记忆
-
-**目标**：从聊天与分析历史中沉淀用户关注标的、偏好、常问问题和风险倾向，让后续分析更贴近用户。
+**目标**：在数据进入 AI 分析、图表展示和缓存前统一校验，给用户和 Agent 明确数据可信度。
 
 **关键能力**：
 
-- 自动汇总最近会话：关注股票、关注主题、风险偏好、已给过的建议。
-- 将洞察注入 AI 对话助手上下文，减少重复提问。
-- 每日/每次分析后更新轻量记忆，不引入重型向量库。
+- 完整性：关键字段缺失、空表、空新闻、空财务指标。
+- 有效性：价格、涨跌幅、PE、ROE、成交额等是否在合理范围。
+- 时效性：缓存日期、新闻发布时间、行情日期是否过旧。
+- 一致性：股票代码、名称、市场字段是否冲突。
+- 可解释输出：`quality_score`、`warnings`、`missing_fields`、`staleness`。
 
-**Python 实现路径**：
+**落地路径**：
 
-- 扩展 `memory_service.py`，新增 `ConversationInsight` 数据结构。
-- 新增 `backend/app/services/session_insight_service.py`
-- 在 `chat_service.py` 或 coordinator 调用前读取摘要。
-- 可先存 JSON 到 `data/memory/`，成熟后迁移到 SQLAlchemy 模型。
+- 新增 `backend/app/services/quality_service.py`。
+- 在 `market_service.py`、`financial_service.py`、`news_service.py` 返回数据前附加质量结果。
+- 新增 `backend/app/api/quality.py`，提供 `GET /api/v1/quality/stock/{code}`。
+- 前端在股票分析页和 AI 分析面板展示简短质量提示。
 
-**依赖**：历史记录、偏好设置、现有 memory 目录。
+**存储策略**：
 
-**数据库存储要求**：必须落库。短期可继续用 `analysis_history(type=chat)` 保存问答摘要，并保留 `data/memory/` 作为轻量状态；长期应使用 `conversation_sessions` 保存会话，`conversation_messages` 保存每条用户/助手消息，`conversation_context_refs` 保存对话引用的分析记录。若新增洞察摘要，可单独规划 `session_insights` 表。
+- MVP 可不新增表，将质量结果随 response 返回，并写入 `analysis_artifacts` 或 `analysis_history` 的报告摘要。
+- 后续可新增 `quality_check_results`，保存数据源、股票代码、检查时间、质量分、异常项和修复建议。
 
-**风险**：总结不准会污染上下文；需记录更新时间和来源，允许清空。
+**风险**：规则过严会误报；应按数据类型配置不同规则，并允许返回 warning 而不是直接失败。
 
-**回滚**：关闭上下文注入，仅保留原始历史记录。
+**回滚**：移除 service 调用和 router 注册，原始数据接口继续可用。
 
-### 3. 历史记录全文检索
+### 2. 历史记录全文检索
 
-**目标**：把 `learn.md` 的 RAG/BM25 能力收敛成适合当前项目的本地检索能力，让用户能搜索历史分析、缓存数据、新闻摘要。
-
-**关键能力**：
-
-- 按关键词、股票代码、分析类型、日期范围搜索历史记录。
-- 返回命中片段与来源，支持跳转历史详情。
-- 后续可升级为混合检索：BM25 + Embedding。
-
-**Python 实现路径**：
-
-- P0 先使用 SQLite/PostgreSQL ILIKE 或 SQLite FTS，避免引入 Milvus。
-- 新增 `backend/app/services/search_service.py`
-- 新增 `backend/app/api/search.py`
-- 前端新增历史搜索入口或复用历史抽屉。
-
-**依赖**：现有 `history_service.py`、`stock_file_cache.py`。
-
-**数据库存储要求**：必须落库。短期检索 `analysis_history` 的标题、内容、类型、股票代码和创建时间；长期建议从 `analysis_artifacts` 建立全文索引或 FTS/search index 表，保存可检索片段、来源记录 ID、命中字段和更新时间。
-
-**风险**：历史内容较长时查询性能下降；需要分页和最大命中数。
-
-**回滚**：移除搜索路由，不影响历史记录 CRUD。
-
-### 4. 数据质量检查
-
-**目标**：在行情、财务、新闻、缓存数据进入分析前做质量校验，避免脏数据影响 AI 结论。
+**目标**：把当前历史抽屉从“按类型列表”升级为“可搜索、可定位、可复盘”的投研资料入口。
 
 **关键能力**：
 
-- 完整性：关键字段是否缺失。
-- 有效性：价格、涨跌幅、PE、ROE 等是否在合理范围。
-- 一致性：同一股票代码、名称、市场字段是否冲突。
-- 时效性：缓存是否过期、新闻是否过旧。
-- 质量评分：给 AI 分析附加 `data_quality_score` 和风险提示。
+- 按关键词、股票代码、分析类型、日期范围搜索。
+- 同时覆盖 `analysis_history`、`analysis_artifacts` 和文件缓存结果。
+- 返回命中片段、来源类型、来源 ID、创建时间。
+- 支持分页、最大命中数和高亮字段。
 
-**Python 实现路径**：
+**落地路径**：
 
-- 新增 `backend/app/services/quality_service.py`
-- 在 `market_service.py`、`financial_service.py`、`news_service.py` 返回前调用。
-- API 可新增 `GET /api/v1/quality/stock/{code}`。
-- 前端可在股票分析页显示数据质量提示。
+- 新增 `backend/app/services/search_service.py`。
+- 新增 `backend/app/api/search.py`，提供 `GET /api/v1/search`。
+- 先用 PostgreSQL `ILIKE` 或数据库全文索引；文件缓存继续复用 `StockFileCache.grep_search()`。
+- 前端可在 `HistoryDrawer.vue` 或顶部搜索中增加历史搜索入口。
 
-**依赖**：现有行情、财务、新闻、缓存服务。
+**存储策略**：
 
-**数据库存储要求**：建议落库。短期可以只把质量提示写进分析报告正文；长期建议新增 `quality_check_results`，保存数据源、股票代码、检查时间、检查项、质量分、异常字段、时效性判断和修复建议。对话或 DeepResearch 引用数据时可读取最近一次质量结果。
+- MVP 直接检索 `analysis_history.content/title/stock_code/type` 和 `analysis_artifacts.content/title`。
+- 后续建立独立 search index 或 PostgreSQL FTS，减少长文本扫描成本。
 
-**风险**：规则过严会产生误报；需要按数据类型区分规则。
+**风险**：历史内容变多后查询慢；必须分页、限制最大关键词长度和返回正文长度。
 
-**回滚**：关闭 service 调用，保留原始数据返回。
+**回滚**：移除搜索路由，不影响历史 CRUD。
+
+### 3. 技术指标分析
+
+**目标**：补齐 README 中已经列出的 MACD、KDJ、RSI 等技术指标，直接增强股票分析页。
+
+**关键能力**：
+
+- 输入股票代码、周期和指标列表。
+- 输出 MACD、KDJ、RSI、BOLL、MA 等序列摘要。
+- 指标结果可用于图表叠加、AI 数据分析上下文和后续回测。
+
+**落地路径**：
+
+- 新增 `backend/app/services/technical_indicator_service.py`。
+- 新增 `backend/app/api/technical.py`，提供 `GET /api/v1/technical/{code}`。
+- 优先使用 pandas/numpy 计算，不引入大型量化框架。
+- 前端在 `StockAnalysis.vue` 新增「技术指标」区块或并入行情图表 Tab。
+
+**存储策略**：
+
+- MVP 可实时计算并利用现有文件缓存。
+- 后续新增 `technical_indicator_snapshots` 或写入 `analysis_artifacts(artifact_type=json)` 供回测复用。
+
+**风险**：历史 K 线数据源不足会导致指标不稳定；需要样本不足提示。
+
+**回滚**：移除新增 Tab 和 router，行情图表不受影响。
+
+### 4. 会话洞察与投资记忆
+
+**目标**：利用已落地的会话表、历史表和偏好表，把用户长期关注点沉淀成稳定上下文。
+
+**关键能力**：
+
+- 提取用户关注股票、行业、主题、风险点和待跟踪问题。
+- 识别偏好变化，例如更保守、更关注分红、更关注短线。
+- 生成短摘要注入聊天上下文，避免直接塞入过长历史。
+- 允许用户清空或重建洞察。
+
+**落地路径**：
+
+- 扩展 `memory_service.py` 或新增 `session_insight_service.py`。
+- 从 `conversation_messages` 和 `analysis_history` 定期生成摘要。
+- 在 `chat_service.py` 读取偏好上下文后追加洞察上下文。
+- 前端可在偏好设置页展示“系统记住的关注点”。
+
+**存储策略**：
+
+- MVP 可写入 `data/memory/session_insights.json`，但应包含 `user_id`、来源记录 ID、更新时间。
+- 后续新增 `session_insights` 表，避免多用户和并发写文件问题。
+
+**风险**：错误总结会污染后续回答；必须记录来源、更新时间，并提供禁用/清空开关。
+
+**回滚**：关闭上下文注入，保留已有会话与历史记录。
 
 ## P1 模块建议
 
-### 5. 技术指标分析
+### 5. 分析任务统一追踪
 
-**目标**：补齐 README 未来计划中的 MACD、KDJ、RSI、BOLL 等技术指标。
+**目标**：把所有流式 AI 入口统一接入 `analysis_runs/events/artifacts`，让历史抽屉、下载、复盘和错误排查一致。
 
-**Python 实现路径**：
+**关键改动**：
 
-- 新增 `backend/app/services/technical_indicator_service.py`
-- 用 pandas 计算指标，不依赖 Go 或外部量化服务。
-- 新增 `backend/app/api/technical.py`
-- 前端股票分析页增加「技术指标」Tab 或嵌入行情图表区。
+- 舆情、数据分析、巴菲特、聊天统一创建 `AnalysisRun`。
+- 关键事件写入 `AnalysisEvent`，完整正文写入 `AnalysisArtifact`。
+- `analysis_history` 继续作为兼容聚合列表。
+- 前端历史详情优先展示 artifact，并可查看关键事件。
 
-**价值**：与当前行情图表、AI 数据分析高度匹配，投入小、收益直接。
+**风险**：重复写历史会造成展示重复；需要统一“聚合历史”和“细粒度记录”的关系。
 
-**数据库存储要求**：建议落库。技术指标可以实时计算，但为了减少重复计算并支持回测、对话引用，建议保存到 `technical_indicator_snapshots` 或 `stock_feature_snapshots`。核心字段包括股票代码、周期、指标名、计算参数、数据日期范围、指标序列摘要和创建时间。
+### 6. 事件驱动风险预警
 
-### 6. 策略回测引擎
+**目标**：围绕自选股和用户偏好阈值，主动暴露价格异动、负面资讯、财务异常和缓存数据异常。
 
-**目标**：让用户能验证简单策略，而不是只看静态分析。
+**关键改动**：
 
-**关键能力**：
+- 新增 `alert_service.py` 和 `alerts.py`。
+- 规则来源包括 `UserPreference.market_alert_threshold`、自选股列表、新闻舆情、数据质量结果。
+- 仪表盘显示最新预警，并支持已读/忽略。
 
-- 输入股票代码、时间范围、买卖规则。
-- 支持均线交叉、RSI 超买超卖、估值阈值等策略。
-- 输出收益率、最大回撤、胜率、交易明细。
+**存储策略**：建议新增 `alert_rules`、`alert_events`，MVP 可先写入 `analysis_history(type=alert)`。
 
-**Python 实现路径**：
+**风险**：定时任务会消耗妙想额度；必须有 TTL、批量查询、开关和最大检查频率。
 
-- 新增 `backend/app/services/backtest_service.py`
-- 新增 `backend/app/api/backtest.py`
-- 初期用 pandas 实现事件循环，不引入大型 backtesting 框架。
+### 7. 策略回测引擎
 
-**数据库存储要求**：必须落库。短期可把回测报告写入 `analysis_history(type=backtest)`；长期建议新增 `backtest_runs` 保存回测参数和核心指标，`backtest_trades` 保存交易明细，`analysis_artifacts` 保存最终报告。否则用户无法复盘策略参数和历史结果。
+**目标**：从静态分析升级到策略验证，帮助用户检验简单假设。
 
-**风险**：历史行情数据源是否稳定；需明确不构成投资建议。
+**关键改动**：
 
-### 7. 投资组合优化
+- 新增 `backtest_service.py` 和 `backtest.py`。
+- 支持均线交叉、RSI 超买超卖、估值阈值等简单策略。
+- 输出收益率、最大回撤、胜率、交易明细和免责声明。
 
-**目标**：在模拟交易基础上增加组合层面的仓位建议。
+**存储策略**：MVP 写入 `analysis_history(type=backtest)`；长期新增 `backtest_runs`、`backtest_trades`。
 
-**关键能力**：
+**风险**：历史数据质量和样本长度直接影响结论；必须提示“不构成投资建议”。
 
-- 基于自选股或模拟持仓计算收益、波动、相关性。
-- 输出保守/均衡/进取三种配置方案。
-- 支持风险预算、单票上限、行业集中度约束。
+### 8. 投资组合优化
 
-**Python 实现路径**：
+**目标**：在模拟交易和自选股基础上增加组合层面的风险收益分析。
 
-- 新增 `backend/app/services/portfolio_optimizer_service.py`
-- 优先用 numpy/pandas；如需要再接入 scipy。
-- 与 `simulation_service.py` 和 `watchlist_service.py` 联动。
+**关键改动**：
 
-**数据库存储要求**：建议落库。短期可写入 `analysis_history(type=portfolio_optimization)`；长期建议新增 `portfolio_optimization_runs` 保存输入持仓/自选股、风险约束和组合指标，`portfolio_allocations` 保存每只股票的推荐权重、预期收益、风险贡献和调整理由。
+- 新增 `portfolio_optimizer_service.py`。
+- 输入自选股或模拟持仓，输出保守/均衡/进取三种配置建议。
+- 给出行业集中度、单票上限、风险贡献和调整理由。
 
-**风险**：数据不足时优化结果不可靠；需提供样本不足提示。
+**存储策略**：MVP 写入 `analysis_history(type=portfolio_optimization)`；长期新增 `portfolio_optimization_runs`、`portfolio_allocations`。
 
-### 8. 事件驱动风险预警
+**风险**：收益率估计不稳定；应优先做风险约束和集中度提示，再做复杂优化。
 
-**目标**：从 `learn.md` 的自动数据收集和质量流水线中提炼出股票项目可用的预警能力。
-
-**关键能力**：
-
-- 监控自选股新闻、价格异动、财务异常、舆情突变。
-- 生成预警记录：触发原因、严重等级、证据来源。
-- 在仪表盘显示最新风险提醒。
-
-**Python 实现路径**：
-
-- 新增 `backend/app/services/alert_service.py`
-- 使用 FastAPI lifespan 中的 asyncio 后台任务，或后续引入 APScheduler。
-- 新增 `backend/app/api/alerts.py`
-
-**数据库存储要求**：必须落库。短期可把触发结果写入 `analysis_history(type=alert)`；长期建议新增 `alert_rules` 保存预警规则，`alert_events` 保存每次触发记录、严重等级、证据来源、关联股票、处理状态和创建时间。否则预警只能即时展示，无法追踪是否重复触发或已处理。
-
-**风险**：定时任务会消耗妙想 API 额度；必须加 TTL、批量查询与开关配置。
+## P2/P3 模块建议
 
 ### 9. 研报/公告/新闻知识库
 
-**目标**：将用户关心的新闻、公告、研报文本沉淀成可检索知识库。
+**目标**：把即时新闻查询沉淀为长期可检索证据库。
 
-**Python 实现路径**：
+**建议路径**：
 
-- 新增 `backend/app/services/knowledge_base_service.py`
-- P1 只做本地文本入库、分块、关键词检索。
-- P2 再升级 embedding 检索，不直接引入 Milvus。
+- P2 只支持新闻/公告/研报文本入库、去重、分块、关键词检索。
+- 暂不接 Milvus，先用 PostgreSQL/本地索引。
+- 后续给 DeepResearch、聊天和历史搜索提供上下文。
 
-**数据库存储要求**：必须落库。短期可复用文件缓存和 `analysis_history` 保存摘要；长期建议新增 `knowledge_documents` 保存文档标题、来源、URL、股票/行业、发布时间和正文 hash，`knowledge_chunks` 保存分块文本、位置、标签和检索字段。后续 RAG、DeepResearch、聊天上下文都应从这些表取资料。
+### 10. DeepResearch 投研任务
 
-**风险**：文档解析格式多，建议先支持 Markdown/TXT/网页正文。
+**目标**：把复杂问题拆成行情、财务、新闻、估值、风险、结论等步骤，并形成可追踪报告。
 
-## P2 模块建议
+**优先级调整原因**：
 
-### 10. 知识图谱化投研
+- `learn.md` 中 DeepResearch 很有价值，但当前项目更需要先补数据质量、历史检索、技术指标和会话洞察。
+- 等 P0/P1 的数据、检索、任务追踪稳定后，DeepResearch 可以少做重复基础设施，直接复用已有能力。
 
-**目标**：把股票、行业、公司、股东、新闻事件、风险因素建成关系网络。
+**建议路径**：
 
-**Python 实现路径**：
-
-- 初期用 NetworkX 或普通表结构保存关系。
-- 新增 `backend/app/services/stock_graph_service.py`
-- 支持查询「公司-行业-股东-事件」关系。
-- 若未来需要可视化，再在前端用 ECharts graph 展示。
-
-**数据库存储要求**：必须落库。图谱关系不能只存在内存中，建议新增 `stock_graph_nodes` 保存股票、公司、行业、股东、事件、风险因素等节点，`stock_graph_edges` 保存关系类型、来源、置信度和更新时间。短期不建议只写入 `analysis_history`，因为历史正文不适合做关系查询。
-
-**暂不建议短期直接接 Neo4j**：当前项目规模和部署形态更适合轻量 Python 本地实现。
+- 新增 `agents/langchain_runtime/deep_research.py`、`research_service.py`、`research.py`。
+- 每步写入 `analysis_events`，最终报告写入 `analysis_artifacts`。
+- 限制最大步骤数、工具调用次数和上下文长度。
 
 ### 11. 数据标注与智能打标
 
-**目标**：给新闻、历史分析、股票池打标签，例如「利好」「利空」「政策」「业绩」「高估值」「高分红」。
+**目标**：给新闻、历史分析、股票池、回测结果打标签，例如利好、利空、政策、业绩、高估值、高分红。
 
-**Python 实现路径**：
+**建议路径**：
 
-- 新增 `backend/app/services/tagging_service.py`
-- 规则标签 + LLM 标签并行，LLM 输出必须结构化校验。
-- 标签进入搜索、预警、研究报告上下文。
-
-**数据库存储要求**：必须落库。建议新增 `tags` 保存标签定义、分类、说明和启用状态，`tag_assignments` 保存被打标对象、标签、置信度、来源规则/模型、创建时间。被打标对象可包括新闻、研报、历史分析、股票、回测结果和预警事件。
-
-**风险**：标签稳定性依赖 prompt 与模型；需要人工可编辑入口。
+- P2 先做规则标签，LLM 标签作为补充。
+- 后续新增 `tags`、`tag_assignments`。
+- 标签服务历史检索、知识库、预警和 DeepResearch。
 
 ### 12. 评测系统
 
-**目标**：评估 AI 分析质量和检索质量，帮助提升稳定性。
+**目标**：评估 Agent 输出质量、检索质量和工具调用稳定性。
 
-**Python 实现路径**：
+**建议路径**：
 
-- 新增 `backend/app/services/evaluation_service.py`
-- 指标包括：是否引用数据、是否包含风险提示、是否超字数、是否输出投资建议免责声明。
-- 可用本地 fixtures 和历史记录作为评测集。
+- 使用本地 fixtures 和历史样例做评测集。
+- 指标包括是否引用证据、是否包含风险提示、是否超字数、是否错误承诺收益。
+- 先做工程内部工具，不急于做用户可见页面。
 
-**数据库存储要求**：必须落库。短期可把评测报告写入 `analysis_history(type=evaluation)`；长期建议新增 `evaluation_runs` 保存评测任务、模型和数据集，`evaluation_cases` 保存单条样例输入/输出，`evaluation_metrics` 保存指标名、分数和失败原因。这样才能比较不同版本 Agent 的质量变化。
+### 13. 知识图谱化投研
 
-**风险**：短期对用户可见价值较弱，更适合进入工程质量建设阶段后做。
+**目标**：构建股票、公司、行业、股东、事件、风险因素之间的关系网络。
 
-## 不建议直接迁移的模块
+**暂缓原因**：
+
+- 当前缺少稳定知识库和标签体系。
+- 短期接 Neo4j 会增加部署复杂度，不适合当前 exe/Docker 简洁形态。
+- 可等知识库和标注稳定后，用普通表或 NetworkX 做轻量验证。
+
+## 不建议直接迁移的 learn.md 能力
 
 | learn.md 能力 | 不建议原因 | 当前替代方案 |
 | --- | --- | --- |
-| Go Services / gRPC / Proto | 用户已要求只用 Python；当前项目是 FastAPI 单后端 | FastAPI route + Python service |
-| Milvus 向量库 | 部署重，超出当前 exe/Docker 简洁形态 | 先用 BM25/FTS，本地 embedding 后续再接 |
-| Neo4j 图数据库 | 部署复杂，短期收益不如本地图结构 | NetworkX/SQL 表关系 |
-| 多租户/RBAC | 当前项目未接入登录鉴权，改动范围大 | 先做 JWT 登录后再考虑 |
-| 企业文档 OCR 平台 | 与股票投研主线距离较远 | 先支持新闻/研报/公告文本 |
-| 特征存储服务 | 更偏 ML 平台基础设施 | 先在技术指标/回测中保存特征快照 |
+| Go Services / gRPC / Proto | 当前项目是 Python FastAPI 单后端，迁移会破坏简洁性 | FastAPI route + Python service |
+| Milvus 向量库 | 部署成本高，短期收益不如全文检索 | PostgreSQL FTS / BM25 / 本地索引 |
+| Neo4j 图数据库 | 依赖重，当前缺少知识库和标签前置能力 | 先做知识库、标签，再考虑轻量图结构 |
+| 企业级多租户/RBAC | 当前已有登录和用户隔离基础，但不需要平台级租户体系 | 保持 JWT + user_id 数据隔离 |
+| OCR 文档平台 | 与股票投研主线距离较远 | 先支持新闻、公告、研报文本 |
+| 特征存储服务 | 更偏 ML 平台基础设施 | 先在技术指标和回测中保存特征快照 |
+| Supervisor 大规模多 Agent | 当前 coordinator 和 general_chat pipeline 已够用 | 先优化 planner/executor 和证据质量 |
 
 ## 推荐实施顺序
 
@@ -331,44 +302,64 @@
 3. 技术指标分析
 4. 会话洞察与投资记忆
 
-这一阶段主要复用现有 API、service、history、cache，新增功能边界清晰，回滚成本低。
+**阶段目标**：提升当前页面和 Agent 的可信度、可检索性和个性化能力，尽量不引入重依赖。
 
-### 第二阶段：投研工作流升级
+### 第二阶段：投研闭环增强
 
-1. 深度投研任务 DeepResearch
+1. 分析任务统一追踪
 2. 事件驱动风险预警
 3. 策略回测引擎
 4. 投资组合优化
 
-这一阶段开始形成从「数据获取」到「分析」再到「验证与预警」的闭环。
+**阶段目标**：从“查询 + 分析”升级为“分析 + 追踪 + 验证 + 预警”。
 
-### 第三阶段：知识沉淀与评估
+### 第三阶段：知识沉淀与复杂研究
 
 1. 研报/公告/新闻知识库
-2. 数据标注与智能打标
-3. 知识图谱化投研
+2. DeepResearch 投研任务
+3. 数据标注与智能打标
 4. 评测系统
 
-这一阶段更适合在核心体验稳定后推进。
+**阶段目标**：让系统具备更长期的投研资料沉淀和 Agent 质量评估能力。
+
+### 第四阶段：关系网络与平台化
+
+1. 知识图谱化投研
+2. 更细粒度权限
+3. 更复杂的多 Agent 编排
+
+**阶段目标**：仅在核心投研闭环稳定后推进。
 
 ## 推荐 MVP
 
-如果只选一个最小可行版本，建议先做：
+如果只选一个最小可行版本，建议做：
 
 **数据质量检查 + 历史记录全文检索 + 技术指标分析**
 
 原因：
 
 - 都可以纯 Python 实现。
-- 都能直接增强现有股票分析页和历史记录能力。
+- 直接增强现有股票分析页、历史抽屉和 AI 分析上下文。
 - 不依赖新增大模型调用，成本可控。
-- 与 README 未来计划一致，后续可以自然接入 DeepResearch。
+- 与 README 未来计划一致。
+- 后续能自然支撑回测、预警、DeepResearch 和知识库。
 
-## 后续实现验收标准
+## 实现验收标准
 
-- 所有新增后端模块均位于 `backend/app/services/`、`backend/app/api/` 或 `agents/langchain_runtime/`。
+- 所有新增后端模块位于 `backend/app/services/`、`backend/app/api/` 或 `agents/langchain_runtime/`。
 - 不新增 Go、Proto、gRPC 代码。
-- 所有新增 API 均有参数校验、异常处理和分页/限流思路。
-- 涉及 AI 输出时必须保留「仅供参考，不构成投资建议」提示。
-- 影响数据源额度的功能必须有缓存、TTL 或显式开关。
-- 可回滚到现有功能：移除新增 router 注册后，原行情、财务、舆情、选股、模拟交易、历史记录不受影响。
+- 不引入 Milvus、Neo4j 等重型依赖作为 MVP 前置条件。
+- 新增 API 必须有参数校验、错误处理、分页或最大返回限制。
+- 涉及外部数据源的功能必须有缓存、TTL、额度耗尽降级或显式开关。
+- 涉及 AI 输出时必须保留“仅供参考，不构成投资建议”提示。
+- 涉及用户数据时必须使用当前登录用户的 `user_id` 隔离。
+- 涉及历史或产物时优先复用 `analysis_history`、`analysis_runs`、`analysis_events`、`analysis_artifacts`。
+- 可回滚：移除新增 router 注册后，原行情、财务、舆情、聊天、选股、自选股、模拟交易、历史记录不受影响。
+
+## 回滚步骤
+
+1. 删除或停用新增 router 注册。
+2. 保留新增历史、事件、产物记录，不做强制删除。
+3. 前端隐藏新增入口或回退到原页面 Tab。
+4. 如新增独立表，保留表结构和数据，后续迁移或清理需单独确认。
+
