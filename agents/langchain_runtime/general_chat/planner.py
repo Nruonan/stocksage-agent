@@ -12,6 +12,7 @@ from agents.langchain_runtime.event_adapter import final_text_from_result
 from agents.langchain_runtime.llm_factory import create_chat_model, resolve_llm_settings
 
 from .entities import detect_known_stock_mentions, extract_stock_codes
+from .entity_resolution import extract_probable_stock_mentions
 from .prompts import PLANNER_PROMPT
 
 
@@ -66,17 +67,23 @@ def plan_general_chat(
 def strong_signal_decision(message: str, selected_tools: list[str] | None = None) -> PlannerDecision:
     text = message or ""
     codes = extract_stock_codes(text)
-    mentions = detect_known_stock_mentions(text)
+    mentions = _dedupe([*detect_known_stock_mentions(text), *extract_probable_stock_mentions(text)])
     date_terms = ["今天", "现在", "当前", "最近", "最新", "今年", "近期"]
     explicit_time = any(term in text for term in date_terms)
+    stock_intent = bool(codes or mentions) and _looks_like_stock_analysis(text)
     return PlannerDecision(
-        needs_current_time=explicit_time,
+        needs_current_time=explicit_time or stock_intent,
         needs_stock_resolution=bool(mentions and not codes),
+        needs_web_search=stock_intent,
+        needs_market_data=stock_intent,
+        needs_financial_data=stock_intent,
+        needs_sentiment=stock_intent,
+        needs_advisor=stock_intent,
         needs_buffett="buffett" in set(selected_tools or []),
         stock_mentions=mentions,
         stock_codes=codes,
         missing_fields=["stock_code"] if mentions and not codes else [],
-        confidence=0.45 if mentions or codes or explicit_time else 0.3,
+        confidence=0.55 if stock_intent else 0.45 if mentions or codes or explicit_time else 0.3,
         reason="由强确定信号生成的 fallback 计划。",
     )
 
@@ -104,11 +111,40 @@ def _merge_strong_signals(
     data = decision.model_dump()
     data["needs_current_time"] = decision.needs_current_time or strong.needs_current_time
     data["needs_stock_resolution"] = decision.needs_stock_resolution or strong.needs_stock_resolution
+    data["needs_web_search"] = decision.needs_web_search or strong.needs_web_search
+    data["needs_market_data"] = decision.needs_market_data or strong.needs_market_data
+    data["needs_financial_data"] = decision.needs_financial_data or strong.needs_financial_data
+    data["needs_sentiment"] = decision.needs_sentiment or strong.needs_sentiment
+    data["needs_advisor"] = decision.needs_advisor or strong.needs_advisor
     data["stock_codes"] = _dedupe([*decision.stock_codes, *strong.stock_codes])
     data["stock_mentions"] = _dedupe([*decision.stock_mentions, *strong.stock_mentions])
     if "buffett" not in set(selected_tools or []):
         data["needs_buffett"] = False
     return PlannerDecision.model_validate(data)
+
+
+def _looks_like_stock_analysis(text: str) -> bool:
+    if not text:
+        return False
+    intent_terms = [
+        "股票",
+        "怎样",
+        "怎么样",
+        "怎么看",
+        "能买吗",
+        "买吗",
+        "适合",
+        "值得",
+        "风险",
+        "投资",
+        "估值",
+        "行情",
+        "财务",
+        "新闻",
+        "公告",
+        "研报",
+    ]
+    return any(term in text for term in intent_terms)
 
 
 def _dedupe(values: list[str]) -> list[str]:

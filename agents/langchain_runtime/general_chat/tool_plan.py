@@ -25,9 +25,13 @@ class ToolPlanResult(BaseModel):
     clarification: str = ""
 
 
-def build_tool_plan(decision: PlannerDecision, selected_tools: list[str] | None = None) -> ToolPlanResult:
+def build_tool_plan(
+    decision: PlannerDecision,
+    selected_tools: list[str] | None = None,
+    resolved_entities: list[StockEntity] | None = None,
+) -> ToolPlanResult:
     selected = set(selected_tools or [])
-    entities = resolve_stock_entities(decision.stock_codes, decision.stock_mentions)
+    entities = resolved_entities if resolved_entities is not None else resolve_stock_entities(decision.stock_codes, decision.stock_mentions)
     has_stock_code = any(entity.code for entity in entities)
     gaps: list[str] = []
     steps: list[ToolStep] = []
@@ -71,7 +75,8 @@ def build_tool_plan(decision: PlannerDecision, selected_tools: list[str] | None 
             )
         )
 
-    if decision.needs_web_search or decision.needs_sentiment or decision.needs_advisor:
+    is_stock_analysis = bool(entities) or decision.needs_stock_resolution or decision.needs_market_data or decision.needs_financial_data
+    if is_stock_analysis or decision.needs_web_search or decision.needs_sentiment or decision.needs_advisor:
         steps.append(
             ToolStep(
                 tool="tavily_search",

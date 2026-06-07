@@ -18,7 +18,12 @@ TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 SHANGHAI_TZ = ZoneInfo("Asia/Shanghai")
 
 
-def tavily_search_query(query: str, current_date: date | None = None, time_range: str | None = None) -> str:
+def tavily_search_query(
+    query: str,
+    current_date: date | None = None,
+    time_range: str | None = None,
+    max_results: int = 5,
+) -> str:
     """Search recent public web information through Tavily."""
     query = (query or "").strip()
     if not query:
@@ -32,13 +37,14 @@ def tavily_search_query(query: str, current_date: date | None = None, time_range
         current_date = current_date or _today_shanghai()
         resolved_time_range = time_range or _infer_time_range(query)
         search_query = _build_time_aware_query(query, current_date)
+        bounded_max_results = min(5, max(3, int(max_results or 5)))
         response = httpx.post(
             TAVILY_SEARCH_URL,
             headers={"Authorization": f"Bearer {api_key}"},
             json={
                 "query": search_query,
                 "search_depth": "advanced",
-                "max_results": 5,
+                "max_results": bounded_max_results,
                 "time_range": resolved_time_range,
                 "include_answer": True,
                 "include_raw_content": False,
@@ -51,6 +57,7 @@ def tavily_search_query(query: str, current_date: date | None = None, time_range
             query,
             current_date=current_date,
             time_range=resolved_time_range,
+            max_results=bounded_max_results,
         )
     except Exception as exc:
         return f"Tavily 联网搜索异常: {exc}"
@@ -68,6 +75,7 @@ def _format_tavily_result(
     *,
     current_date: date | None = None,
     time_range: str = "month",
+    max_results: int = 5,
 ) -> str:
     current_date = current_date or _today_shanghai()
     answer = (result.get("answer") or "").strip()
@@ -85,7 +93,7 @@ def _format_tavily_result(
         return "\n".join(lines)
 
     lines.append("")
-    for idx, item in enumerate(items[:5]):
+    for idx, item in enumerate(items[:max_results]):
         title = item.get("title") or "无标题"
         url = item.get("url") or ""
         content = item.get("content") or item.get("raw_content") or ""
