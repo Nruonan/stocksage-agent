@@ -1,20 +1,43 @@
 <template>
   <el-drawer v-model="visible" :title="title" size="500px" @open="loadHistory">
+    <div class="history-search">
+      <el-input
+        v-model="searchQuery"
+        placeholder="搜索历史、产物和文件缓存"
+        clearable
+        @keyup.enter="runSearch"
+        @clear="loadHistory"
+      >
+        <template #append>
+          <el-button @click="runSearch" :loading="loading">搜索</el-button>
+        </template>
+      </el-input>
+    </div>
     <div v-loading="loading">
       <div v-if="items.length === 0 && !loading" class="empty">
-        暂无历史记录
+        {{ searchMode ? '未找到匹配结果' : '暂无历史记录' }}
       </div>
 
-      <div v-for="item in items" :key="item.id" class="history-item">
+      <div v-for="item in items" :key="itemKey(item)" class="history-item">
         <div class="item-header">
-          <el-tag :type="typeTag(item.type)" size="small">{{ typeLabel(item.type) }}</el-tag>
+          <el-tag :type="typeTag(item.type || item.analysis_type)" size="small">
+            {{ itemLabel(item) }}
+          </el-tag>
           <span class="item-title">{{ item.title || item.stock_name || item.stock_code || '--' }}</span>
-          <span class="item-date">{{ item.date }}</span>
+          <span class="item-date">{{ item.date || formatDate(item.created_at) }}</span>
         </div>
-        <div class="item-preview" v-html="previewContent(item.content)"></div>
+        <div class="item-preview" v-html="previewContent(item.content || item.snippet)"></div>
         <div class="item-actions">
           <el-button size="small" text @click="viewDetail(item)">查看详情</el-button>
-          <el-button size="small" text type="danger" @click="deleteItem(item.id)">删除</el-button>
+          <el-button
+            v-if="canDeleteItem(item)"
+            size="small"
+            text
+            type="danger"
+            @click="deleteItem(item.id || item.source_id)"
+          >
+            删除
+          </el-button>
         </div>
       </div>
     </div>
@@ -51,6 +74,8 @@ const items = ref([])
 const detailVisible = ref(false)
 const detailTitle = ref('')
 const detailContent = ref('')
+const searchQuery = ref('')
+const searchMode = ref(false)
 
 const title = computed(() => {
   const labels = {
@@ -63,15 +88,40 @@ const title = computed(() => {
 })
 
 async function loadHistory() {
+  searchMode.value = false
   loading.value = true
   try {
-    const params = props.type ? { type: props.type } : {}
-    const res = await api.get('/history/list', { params })
+    const res = props.type === 'chat'
+      ? await api.get('/history/chat/sessions')
+      : await api.get('/history/list', { params: props.type ? { type: props.type } : {} })
     if (res.code === 0 && res.data) {
       items.value = res.data.items || []
     }
   } catch (e) {
     console.error('加载历史记录失败:', e)
+  } finally {
+    loading.value = false
+  }
+}
+
+async function runSearch() {
+  const q = searchQuery.value.trim()
+  if (!q) {
+    await loadHistory()
+    return
+  }
+  loading.value = true
+  searchMode.value = true
+  try {
+    const params = { q, limit: 30 }
+    if (props.type) params.type = props.type
+    const res = await api.get('/search', { params })
+    if (res.code === 0 && res.data) {
+      items.value = res.data.items || []
+    }
+  } catch (e) {
+    console.error('搜索历史记录失败:', e)
+    ElMessage.error('搜索失败')
   } finally {
     loading.value = false
   }
@@ -87,6 +137,37 @@ function typeLabel(type) {
   return labels[type] || type
 }
 
+function sourceLabel(sourceType) {
+  const labels = {
+    history: '历史',
+    conversation_session: '会话',
+    artifact: '产物',
+    cache: '缓存',
+  }
+  return labels[sourceType] || sourceType
+}
+
+function itemLabel(item) {
+  if (item.source_type) {
+    return `${sourceLabel(item.source_type)} / ${typeLabel(item.analysis_type)}`
+  }
+  return typeLabel(item.type)
+}
+
+function itemKey(item) {
+  return `${item.source_type || 'history'}-${item.id || item.source_id}`
+}
+
+function canDeleteItem(item) {
+  if (item.source_type === 'conversation_session') return false
+  return !searchMode.value || item.source_type === 'history'
+}
+
+function formatDate(value) {
+  if (!value) return ''
+  return String(value).slice(0, 10)
+}
+
 function typeTag(type) {
   const tags = {
     sentiment: 'warning',
@@ -100,13 +181,51 @@ function typeTag(type) {
 function previewContent(content) {
   if (!content) return ''
   const text = content.substring(0, 150)
-  return text.replace(/\n/g, '<br>').replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+  return formatRichText(text)
 }
 
-function viewDetail(item) {
+async function viewDetail(item) {
   detailTitle.value = item.title || '分析详情'
-  detailContent.value = (item.content || '').replace(/\n/g, '<br>').replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+  detailContent.value = formatRichText(item.content || item.snippet || '')
   detailVisible.value = true
+  if (item.source_type === 'conversation_session') {
+    try {
+      const sessionId = item.extra?.session_id || item.source_id
+      const res = await api.get(`/search/session/${sessionId}`)
+      if (res.code === 0 && res.data) {
+        detailTitle.value = res.data.session?.title || detailTitle.value
+        detailContent.value = formatRichText(res.data.content || '')
+      }
+    } catch (e) {
+      console.error('加载会话详情失败:', e)
+    }
+    return
+  }
+  if (item.source_type !== 'history') return
+  try {
+    const res = await api.get(`/history/${item.source_id}`)
+    if (res.code === 0 && res.data) {
+      detailTitle.value = res.data.title || detailTitle.value
+      detailContent.value = formatRichText(res.data.content || '')
+    }
+  } catch (e) {
+    console.error('加载历史详情失败:', e)
+  }
+}
+
+function escapeHtml(value) {
+  return String(value || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function formatRichText(value) {
+  return escapeHtml(value)
+    .replace(/\n/g, '<br>')
+    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
 }
 
 async function deleteItem(id) {
@@ -127,6 +246,10 @@ async function deleteItem(id) {
   color: #c0c4cc;
   padding: 40px 0;
   font-size: 14px;
+}
+
+.history-search {
+  margin-bottom: 12px;
 }
 
 .history-item {

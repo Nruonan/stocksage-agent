@@ -1,5 +1,15 @@
 <template>
   <div class="ai-analysis-panel">
+    <el-alert
+      v-if="qualityNotice"
+      :title="qualityNotice.title"
+      :description="qualityNotice.description"
+      :type="qualityNotice.type"
+      show-icon
+      :closable="false"
+      class="quality-alert"
+    />
+
     <div v-if="!started" class="start-section">
       <p class="desc">{{ description }}</p>
       <el-button
@@ -56,9 +66,9 @@ export default { name: 'AIAnalysisPanel' }
 </script>
 
 <script setup>
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { streamRequest } from '@/api'
+import api, { streamRequest } from '@/api'
 import StreamOutput from './StreamOutput.vue'
 import HistoryDrawer from './HistoryDrawer.vue'
 
@@ -82,6 +92,37 @@ const metaInfo = ref(null)
 const telemetryInfo = ref(null)
 const error = ref('')
 const historyVisible = ref(false)
+const qualitySnapshot = ref(null)
+
+const qualityNotice = computed(() => {
+  const snapshot = qualitySnapshot.value
+  if (!snapshot) return null
+  const score = Number(snapshot.overall_score || 0)
+  const warnings = (snapshot.warnings || []).slice(0, 2)
+  return {
+    type: score >= 85 ? 'success' : score >= 60 ? 'warning' : 'error',
+    title: `数据质量 ${score} 分`,
+    description: warnings.length ? warnings.join('；') : 'AI 分析将参考当前缓存和接口数据质量。',
+  }
+})
+
+watch(
+  () => props.stockCode,
+  async (code) => {
+    qualitySnapshot.value = null
+    const clean = (code || '').trim()
+    if (!clean) return
+    try {
+      const res = await api.get(`/quality/stock/${clean}`)
+      if (res.code === 0) {
+        qualitySnapshot.value = res.data
+      }
+    } catch {
+      qualitySnapshot.value = null
+    }
+  },
+  { immediate: true }
+)
 
 async function startAnalysis() {
   if (!props.stockCode) {
@@ -227,5 +268,9 @@ function showHistory() {
   font-size: 14px;
   margin-bottom: 20px;
   line-height: 1.6;
+}
+
+.quality-alert {
+  margin-bottom: 12px;
 }
 </style>

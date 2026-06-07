@@ -145,6 +145,48 @@
         </el-form>
       </section>
 
+      <section class="settings-section">
+        <div class="section-head">
+          <div class="section-title">会话洞察与投资记忆</div>
+          <div class="section-actions">
+            <el-button size="small" @click="handleRebuildInsight" :loading="insightLoading">重建</el-button>
+            <el-button
+              size="small"
+              type="danger"
+              plain
+              :disabled="!userInsight"
+              @click="handleClearInsight"
+            >
+              清空
+            </el-button>
+          </div>
+        </div>
+        <div v-loading="insightLoading" class="insight-panel">
+          <template v-if="userInsight">
+            <div class="insight-summary">{{ userInsight.summary }}</div>
+            <div class="insight-tags" v-if="userInsight.focus_stocks?.length">
+              <span class="insight-label">关注标的</span>
+              <el-tag v-for="code in userInsight.focus_stocks.slice(0, 8)" :key="code" size="small">
+                {{ code }}
+              </el-tag>
+            </div>
+            <div class="insight-tags" v-if="userInsight.themes?.length">
+              <span class="insight-label">关注主题</span>
+              <el-tag
+                v-for="theme in userInsight.themes.slice(0, 8)"
+                :key="theme"
+                size="small"
+                type="success"
+              >
+                {{ theme }}
+              </el-tag>
+            </div>
+            <div class="insight-meta">更新时间：{{ userInsight.updated_at || '--' }}</div>
+          </template>
+          <el-empty v-else description="暂无会话洞察" :image-size="60" />
+        </div>
+      </section>
+
       <el-collapse v-model="openAdvanced" class="advanced-collapse">
         <el-collapse-item title="通知设置" name="notifications">
           <el-form :model="form" label-position="top" class="settings-form">
@@ -223,6 +265,7 @@ export default { name: 'PreferenceSettings' }
 <script setup>
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import api from '@/api'
 import { usePreferencesStore } from '@/store/usePreferences'
 
 const preferencesStore = usePreferencesStore()
@@ -230,6 +273,8 @@ const loading = computed(() => preferencesStore.loading)
 const profile = computed(() => preferencesStore.profile)
 const saving = ref(false)
 const openAdvanced = ref(['notifications'])
+const insightLoading = ref(false)
+const userInsight = ref(null)
 const preferredInputRef = ref(null)
 const excludedInputRef = ref(null)
 const inputVisible = reactive({ preferred: false, excluded: false })
@@ -345,9 +390,67 @@ async function handleReset() {
   }
 }
 
+async function loadInsight() {
+  insightLoading.value = true
+  try {
+    const res = await api.get('/insights/me')
+    if (res.code === 0) {
+      userInsight.value = res.data?.insight || null
+    }
+  } catch (e) {
+    console.error('加载会话洞察失败:', e)
+  } finally {
+    insightLoading.value = false
+  }
+}
+
+async function handleRebuildInsight() {
+  insightLoading.value = true
+  try {
+    const res = await api.post('/insights/rebuild')
+    if (res.code === 0) {
+      userInsight.value = res.data?.insight || null
+      ElMessage.success('会话洞察已重建')
+    } else {
+      throw new Error(res.message || '重建失败')
+    }
+  } catch (e) {
+    ElMessage.error(e.message || '重建失败')
+  } finally {
+    insightLoading.value = false
+  }
+}
+
+async function handleClearInsight() {
+  try {
+    await ElMessageBox.confirm('确认清空系统记住的会话洞察？', '清空会话洞察', {
+      confirmButtonText: '清空',
+      cancelButtonText: '取消',
+      type: 'warning',
+    })
+  } catch {
+    return
+  }
+  insightLoading.value = true
+  try {
+    const res = await api.delete('/insights/me')
+    if (res.code === 0) {
+      userInsight.value = null
+      ElMessage.success('会话洞察已清空')
+    } else {
+      throw new Error(res.message || '清空失败')
+    }
+  } catch (e) {
+    ElMessage.error(e.message || '清空失败')
+  } finally {
+    insightLoading.value = false
+  }
+}
+
 onMounted(async () => {
   await preferencesStore.fetchPreferences()
   await preferencesStore.fetchProfile()
+  await loadInsight()
   syncForm()
 })
 </script>
@@ -401,6 +504,52 @@ onMounted(async () => {
   font-size: 16px;
   font-weight: 600;
   color: #303133;
+}
+
+.section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.section-head .section-title {
+  margin-bottom: 0;
+}
+
+.section-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.insight-panel {
+  min-height: 96px;
+}
+
+.insight-summary {
+  margin-bottom: 12px;
+  color: #303133;
+  line-height: 1.6;
+}
+
+.insight-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.insight-label,
+.insight-meta {
+  color: #909399;
+  font-size: 12px;
+}
+
+.insight-meta {
+  margin-top: 12px;
 }
 
 .settings-form :deep(.el-form-item) {

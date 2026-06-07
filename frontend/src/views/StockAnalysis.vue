@@ -81,6 +81,16 @@
         </div>
       </div>
 
+      <el-alert
+        v-if="qualityNotice"
+        :title="qualityNotice.title"
+        :description="qualityNotice.description"
+        :type="qualityNotice.type"
+        show-icon
+        :closable="false"
+        class="quality-alert"
+      />
+
       <!-- 分析标签页 -->
       <el-tabs v-model="activeTab" type="border-card" class="analysis-tabs">
         <!-- lazy：仅首次进入该标签时才挂载内容，避免未选中的标签（如巴菲特）里的大按钮出现在布局最上方 -->
@@ -341,6 +351,7 @@ const activeTab = ref('chart')
 // 行情数据
 const quoteData = ref({ price: null, change: null, raw: null })
 const quoteExtracted = ref({})
+const qualityItems = ref([])
 
 // 财务数据
 const finData = ref([])
@@ -435,6 +446,25 @@ function parseChangeForDisplay(val) {
 const quoteChangeDisplay = computed(() => {
   const { text, cls } = parseChangeForDisplay(quoteData.value.change)
   return { text, cls }
+})
+
+const qualityNotice = computed(() => {
+  const items = qualityItems.value.filter(Boolean)
+  if (!items.length) return null
+  const avg = Math.round(items.reduce((sum, item) => sum + Number(item.quality_score || 0), 0) / items.length)
+  const warnings = [...new Set(items.flatMap((item) => item.warnings || []))].slice(0, 3)
+  if (avg >= 85 && warnings.length === 0) {
+    return {
+      type: 'success',
+      title: `数据质量 ${avg} 分`,
+      description: '当前行情与基础资料未发现明显异常。',
+    }
+  }
+  return {
+    type: avg >= 60 ? 'warning' : 'error',
+    title: `数据质量 ${avg} 分`,
+    description: warnings.length ? warnings.join('；') : '部分数据质量较低，请谨慎参考。',
+  }
 })
 
 // =========================================================================
@@ -899,6 +929,7 @@ let analysisLoadSeq = 0
 /** 将行情接口结果写入头部与图表依赖的状态 */
 function applyQuotePayload(quoteRes) {
   if (quoteRes?.success) {
+    qualityItems.value = [quoteRes.quality].filter(Boolean)
     const dict = parseTableToDict(quoteRes)
     const priceRaw =
       dict['最新价'] ?? dict['现价'] ?? dict['收盘价'] ?? dict['最新'] ?? null
@@ -914,6 +945,7 @@ function applyQuotePayload(quoteRes) {
   } else {
     quoteData.value = { price: null, change: null, raw: null }
     quoteExtracted.value = {}
+    qualityItems.value = []
   }
 }
 
@@ -937,6 +969,12 @@ async function loadSecondaryAnalysis(seq) {
     } else {
       finData.value = []
     }
+    qualityItems.value = [
+      quoteData.value.raw?.quality,
+      finRes?.quality,
+      profileRes?.quality,
+      holdersRes?.quality,
+    ].filter(Boolean)
 
     if (profileRes?.success) {
       profileData.value = parseProfileData(profileRes)
@@ -966,6 +1004,7 @@ async function loadAllData() {
   // 切换代码时清空展示数据，避免图表/报价短暂停留在上一只股票
   quoteData.value = { price: null, change: null, raw: null }
   quoteExtracted.value = {}
+  qualityItems.value = []
   profileData.value = { company_name: '', entries: [] }
   holdersData.value = []
   finData.value = []
@@ -1285,6 +1324,10 @@ onMounted(() => {
 }
 .quote-change.up { color: #f56c6c; }
 .quote-change.down { color: #1ecd94; }
+
+.quality-alert {
+  margin-bottom: 16px;
+}
 
 /* 标签页 */
 .analysis-tabs {
