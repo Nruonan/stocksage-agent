@@ -29,6 +29,10 @@ class EvidenceItem(BaseModel):
     summary: str
     raw_excerpt: str = ""
     web_sources: list[WebSource] = Field(default_factory=list)
+    source_kind: str = "general"
+    freshness: str = "unknown"
+    reliability: str = "medium"
+    relevance: str = "medium"
     confidence: float = 0.7
     gaps: list[str] = Field(default_factory=list)
 
@@ -44,13 +48,15 @@ def build_evidence(tool_results: list[ToolExecutionResult], gaps: list[str] | No
         if result.status != "ok" or _looks_like_gap(text):
             item_gaps.append(truncate_at_natural_boundary(text, 160, "..."))
             confidence = 0.35
+        excerpt_limit = _raw_excerpt_limit(result)
         evidence.append(
             EvidenceItem(
                 source=result.tool,
                 category=result.category,
                 summary=truncate_at_natural_boundary(_first_line(text) or text, 220, "..."),
-                raw_excerpt=truncate_at_natural_boundary(text, 1200, "\n..."),
+                raw_excerpt=truncate_at_natural_boundary(text, excerpt_limit, "\n..."),
                 web_sources=_extract_web_sources(text) if result.tool == "tavily_search" else [],
+                **_quality_for_result(result, text),
                 confidence=confidence,
                 gaps=item_gaps,
             )
@@ -62,6 +68,10 @@ def build_evidence(tool_results: list[ToolExecutionResult], gaps: list[str] | No
                 category="gap",
                 summary=gap,
                 raw_excerpt=gap,
+                source_kind="information_gap",
+                freshness="unknown",
+                reliability="low",
+                relevance="high",
                 confidence=0.5,
                 gaps=[gap],
             )
@@ -76,6 +86,11 @@ def format_evidence_context(evidence: list[EvidenceItem], gaps: list[str] | None
     for idx, item in enumerate(evidence, start=1):
         lines.append(f"\n### {idx}. {item.source} / {item.category}")
         lines.append(f"confidence: {item.confidence:.2f}")
+        lines.append(
+            "quality: "
+            f"source_kind={item.source_kind}; freshness={item.freshness}; "
+            f"reliability={item.reliability}; relevance={item.relevance}"
+        )
         lines.append(f"summary: {item.summary}")
         if item.raw_excerpt:
             lines.append("excerpt:")
@@ -94,7 +109,7 @@ def format_evidence_context(evidence: list[EvidenceItem], gaps: list[str] | None
     if gaps:
         lines.append("\n## 信息缺口")
         lines.extend(f"- {gap}" for gap in gaps)
-    return truncate_at_natural_boundary("\n".join(lines), 6000, "\n\n...（Evidence Context 已截断）")
+    return truncate_at_natural_boundary("\n".join(lines), 28000, "\n\n...（Evidence Context 已截断）")
 
 
 def format_web_sources_for_chat(evidence: list[EvidenceItem]) -> str:
@@ -154,6 +169,64 @@ def _first_line(text: str) -> str:
 
 def _looks_like_gap(text: str) -> bool:
     return any(keyword in (text or "") for keyword in ["错误", "异常", "未配置", "未返回", "查询失败", "未找到"])
+
+
+def _raw_excerpt_limit(result: ToolExecutionResult) -> int:
+    if result.tool in {"structured_market_data", "structured_stock_data"}:
+        return 25000
+    return 1200
+
+
+def _quality_for_result(result: ToolExecutionResult, text: str) -> dict[str, str]:
+    if result.tool in {"structured_market_data", "structured_stock_data"}:
+        return {
+            "source_kind": "a_share_structured_stock_data",
+            "freshness": "near_real_time",
+            "reliability": "high",
+            "relevance": "high",
+        }
+    if result.tool == "mx_data":
+        return {
+            "source_kind": "a_share_market_data",
+            "freshness": "near_real_time",
+            "reliability": "high",
+            "relevance": "high",
+        }
+    if result.tool == "mx_search":
+        return {
+            "source_kind": "a_share_disclosure_news",
+            "freshness": "recent",
+            "reliability": "high",
+            "relevance": "high",
+        }
+    if result.tool == "tavily_search":
+        freshness = "recent" if "发布时间:" in text or "当前日期:" in text else "unknown"
+        return {
+            "source_kind": "web_news",
+            "freshness": freshness,
+            "reliability": "medium",
+            "relevance": "medium",
+        }
+    if result.tool in {"advisor", "sentiment_ai", "buffett"}:
+        return {
+            "source_kind": "model_reasoning",
+            "freshness": "derived",
+            "reliability": "medium",
+            "relevance": "medium",
+        }
+    if result.tool == "current_time":
+        return {
+            "source_kind": "time_context",
+            "freshness": "real_time",
+            "reliability": "high",
+            "relevance": "medium",
+        }
+    return {
+        "source_kind": "general",
+        "freshness": "unknown",
+        "reliability": "medium",
+        "relevance": "medium",
+    }
 
 
 def _extract_web_sources(text: str) -> list[WebSource]:

@@ -11,6 +11,7 @@ from .tools.buffett import buffett_query, buffett_tool
 from .tools.current_time import current_time_query, current_time_tool
 from .tools.mx_data import mx_data_query, mx_data_tool
 from .tools.mx_search import mx_search_query, mx_search_tool
+from .tools.structured_stock_data import structured_market_data_query, structured_market_data_tool
 from .tools.tavily_search import tavily_search_query, tavily_search_tool
 
 
@@ -85,6 +86,17 @@ _REGISTRY: dict[str, ToolDescriptor] = {
         query_func=mx_data_query,
         requires_env=("MX_APIKEY",),
     ),
+    "structured_market_data": ToolDescriptor(
+        name="structured_market_data",
+        category="a_share_structured_stock_data",
+        capabilities=("a_share_data",),
+        freshness="near_real_time",
+        best_for="稳定查询个股、板块、指数、基金和市场的结构化行情、财务、成分、持仓和历史对比数据",
+        fallback="不可用时标注结构化行情数据缺口，不编造行情和财务数据",
+        langchain_tool=structured_market_data_tool,
+        query_func=structured_market_data_query,
+        requires_env=("MX_APIKEY",),
+    ),
     "buffett": ToolDescriptor(
         name="buffett",
         category="value_investing",
@@ -113,7 +125,17 @@ def descriptors_for_capabilities(capabilities: list[ToolCapability]) -> list[Too
 
 
 def general_chat_tools() -> list[object]:
-    return tools_for_capabilities(["time", "web_search", "a_share_search", "a_share_data"])
+    return [
+        _REGISTRY["current_time"].langchain_tool,
+        _REGISTRY["tavily_search"].langchain_tool,
+        _REGISTRY["mx_search"].langchain_tool,
+        _REGISTRY["structured_market_data"].langchain_tool,
+    ]
+
+
+def general_chat_tool_context() -> str:
+    names = ["current_time", "tavily_search", "mx_search", "structured_market_data"]
+    return "## 可用工具注册表\n" + "\n".join(_REGISTRY[name].context_line() for name in names)
 
 
 def optional_tools_by_name(names: list[str] | None) -> list[object]:

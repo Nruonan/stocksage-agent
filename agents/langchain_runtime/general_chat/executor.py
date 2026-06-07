@@ -16,6 +16,8 @@ ToolFunc = Callable[[str], str]
 CATEGORY_BY_TOOL = {
     "current_time": "time",
     "stock_resolver": "entity",
+    "structured_market_data": "structured_market_data",
+    "structured_stock_data": "structured_stock_data",
     "mx_data": "market_data",
     "mx_search": "sentiment",
     "tavily_search": "web_search",
@@ -36,7 +38,9 @@ def execute_tool_plan(
         if step.tool in {"current_time", "stock_resolver"}:
             results.append(_execute_step(step, user_message, tool_funcs, results))
 
-    parallel_steps = [step for step in plan.steps if step.tool in {"mx_data", "mx_search", "tavily_search"}]
+    parallel_steps = [
+        step for step in plan.steps if step.tool in {"structured_market_data", "structured_stock_data", "mx_data", "mx_search", "tavily_search"}
+    ]
     if parallel_steps:
         max_workers = max(1, min(len(parallel_steps), 3))
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
@@ -113,11 +117,22 @@ def _execute_step(
 def _build_query(step: ToolStep, user_message: str, previous_results: list[ToolExecutionResult]) -> str:
     if step.tool == "current_time":
         return ""
+    if step.tool == "structured_market_data":
+        base = step.input or user_message
+        return f"{base}; question={user_message}" if user_message and "question=" not in base else base
     if step.tool == "advisor":
         evidence_text = "\n\n".join(
             f"## {item.tool}\n{truncate_at_natural_boundary(item.output, 1800, '...')}"
             for item in previous_results
-            if item.tool in {"mx_data", "mx_search", "tavily_search", "current_time", "sentiment_ai"}
+            if item.tool in {
+                "structured_market_data",
+                "structured_stock_data",
+                "mx_data",
+                "mx_search",
+                "tavily_search",
+                "current_time",
+                "sentiment_ai",
+            }
         )
         return f"用户问题: {user_message}\n\n以下是已获取证据：\n{evidence_text}\n\n请生成投资参考，包含结论、依据、风险和观察条件。"
     if step.tool == "sentiment_ai":

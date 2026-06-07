@@ -22,6 +22,7 @@ from .observability import llm_done_event, llm_error_event, llm_start_event, sta
 from .schemas import AgentReport, EvidenceItem, RouteDecision
 from .sentiment import run_sentiment
 from .tool_registry import (
+    general_chat_tool_context,
     general_chat_tools,
     optional_tool_context,
     optional_tools_by_name,
@@ -48,7 +49,7 @@ GENERAL_CHAT_PROMPT = (
     "current_time 用于确认当前日期和世界时间；"
     "tavily_search 用于联网搜索宏观、政策、行业、海外市场和跨市场信息；"
     "mx_search 用于搜索 A 股新闻、公告、研报和市场资讯；"
-    "mx_data 用于查询 A 股行情、财务、估值和公司数据。"
+    "structured_market_data 用于查询 A 股个股、板块、指数、基金和市场的结构化行情、财务、估值和公司数据。"
     "当用户显式启用 buffett 工具且问题包含 6 位 A 股股票代码时，"
     "buffett 用于生成巴菲特价值投资框架评估。"
     "涉及最新行情、新闻、政策、行业景气、估值、财务数据、是否适合买入/配置时，"
@@ -476,17 +477,21 @@ def mx_data_query(query: str) -> str:
     return query_registered_tool("mx_data", query)
 
 
+def structured_market_data_query(query: str) -> str:
+    return query_registered_tool("structured_market_data", query)
+
+
 def _build_general_research_context(message: str) -> str:
     if not _needs_general_research(message):
         return ""
 
     time_context = current_time_query()
     query = _general_research_query(message)
-    tool_results = _run_general_research_queries(query, include_data=_needs_general_data_query(message))
+    tool_results = _run_general_research_queries(query, include_data=_needs_general_data_query(message), message=message)
     parts = [
         "## 工具预检上下文",
         "以下内容来自外部工具的并行预检结果，仅供模型内部生成回答使用；不足之处请明确说明。",
-        tool_registry_context(["time", "web_search", "a_share_search", "a_share_data"]),
+        general_chat_tool_context(),
         time_context,
         _build_general_research_summary(tool_results, include_data=_needs_general_data_query(message)),
     ]
@@ -496,8 +501,8 @@ def _build_general_research_context(message: str) -> str:
     parts.append(tool_results.get("mx_search", "东方财富资讯搜索未返回结果"))
 
     if _needs_general_data_query(message):
-        parts.append("\n### 东方财富金融数据")
-        parts.append(tool_results.get("mx_data", "东方财富金融数据未返回结果"))
+        parts.append("\n### 结构化行情数据")
+        parts.append(tool_results.get("structured_market_data", "结构化行情数据未返回结果"))
 
     return truncate_at_natural_boundary("\n".join(parts), GENERAL_RESEARCH_MAX_CHARS, "\n\n…（工具上下文已截断）")
 
@@ -506,11 +511,11 @@ def _build_general_research_summary(tool_results: dict[str, str], include_data: 
     labels = {
         "tavily_search": "宏观/行业/联网信息",
         "mx_search": "A股资讯/公告/研报",
-        "mx_data": "行情/估值/财务数据",
+        "structured_market_data": "结构化行情/估值/财务数据",
     }
     expected = ["tavily_search", "mx_search"]
     if include_data:
-        expected.append("mx_data")
+        expected.append("structured_market_data")
 
     evidence = []
     gaps = []
@@ -542,13 +547,14 @@ def _looks_like_tool_gap(text: str) -> bool:
     return any(keyword in (text or "") for keyword in ["错误", "异常", "未配置", "未返回", "查询失败", "未找到"])
 
 
-def _run_general_research_queries(query: str, include_data: bool) -> dict[str, str]:
+def _run_general_research_queries(query: str, include_data: bool, message: str = "") -> dict[str, str]:
     jobs = {
         "tavily_search": tavily_search_query,
         "mx_search": mx_search_query,
     }
     if include_data:
-        jobs["mx_data"] = mx_data_query
+        structured_query = _structured_market_prefetch_query(message)
+        jobs["structured_market_data"] = lambda _query: structured_market_data_query(structured_query)
 
     results: dict[str, str] = {}
     max_workers = max(1, min(len(jobs), 3))
@@ -561,6 +567,28 @@ def _run_general_research_queries(query: str, include_data: bool) -> dict[str, s
             except Exception as exc:
                 results[name] = f"{name} 查询失败: {exc}"
     return results
+
+
+def _structured_market_prefetch_query(message: str) -> str:
+    try:
+        from agents.langchain_runtime.general_chat.planner import strong_signal_decision
+
+        decision = strong_signal_decision(message, selected_tools=[])
+        target_type = decision.target_type if decision.target_type != "general_chat" else "market"
+        target_parts = [*decision.targets, *decision.stock_mentions, *decision.stock_codes]
+        target = next((item for item in target_parts if item), "")
+        if not target and target_type == "market":
+            target = "A股市场"
+        if not target:
+            code_match = re.search(r"(?:^|[^\d])([603]\d{5})(?:$|[^\d])", message or "")
+            target = code_match.group(1) if code_match else "A股市场"
+            target_type = "single_stock" if code_match else "market"
+        return f"target_type={target_type}; target={target}; question={message}"
+    except Exception:
+        code_match = re.search(r"(?:^|[^\d])([603]\d{5})(?:$|[^\d])", message or "")
+        if code_match:
+            return f"target_type=single_stock; target={code_match.group(1)}; question={message}"
+        return f"target_type=market; target=A股市场; question={message}"
 
 
 def _needs_general_research(message: str) -> bool:

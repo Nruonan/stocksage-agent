@@ -82,6 +82,85 @@ def test_mx_data_query_requires_query():
     assert "不能为空" in mx_data_query("")
 
 
+def test_structured_market_data_query_formats_stock_backend_sections(monkeypatch):
+    from agents.langchain_runtime.tools import structured_stock_data
+
+    monkeypatch.setattr(
+        structured_stock_data,
+        "_get_market_service",
+        lambda: _FakeMarketService(),
+    )
+
+    text = structured_stock_data.structured_market_data_query("target_type=single_stock; target=300308")
+
+    assert "## 结构化个股数据" in text
+    assert "股票代码: 300308" in text
+    assert "### 行情数据" in text
+    assert "最新价" in text
+    assert "涨跌幅" in text
+    assert "### 财务指标" in text
+    assert "净资产收益率" in text
+    assert "### 公司概况" in text
+    assert "主营业务" in text
+    assert "### 股东信息" in text
+    assert "十大股东" in text
+
+
+def test_structured_market_data_query_adds_question_specific_stock_sections(monkeypatch):
+    from agents.langchain_runtime.tools import structured_stock_data
+
+    monkeypatch.setattr(
+        structured_stock_data,
+        "_get_market_service",
+        lambda: _FakeMarketService(),
+    )
+
+    text = structured_stock_data.structured_market_data_query(
+        "target_type=single_stock; target=300308; question=今年涨跌幅、当前股价、最新财报亏损多少"
+    )
+
+    assert "### 年内表现" in text
+    assert "300308 今年以来涨跌幅 年内涨跌幅" in text
+    assert "### 最新财报利润" in text
+    assert "300308 最新财报 报告期 营业收入 净利润 归母净利润 扣非净利润 亏损额" in text
+
+
+def test_general_chat_executor_passes_user_question_to_structured_market_data():
+    from agents.langchain_runtime.general_chat.executor import execute_tool_plan
+    from agents.langchain_runtime.general_chat.tool_plan import ToolPlanResult, ToolStep
+
+    captured = {}
+    results = execute_tool_plan(
+        ToolPlanResult(steps=[ToolStep(tool="structured_market_data", input="target_type=single_stock; target=300308")]),
+        "今年涨跌幅、当前股价、最新财报亏损多少",
+        {"structured_market_data": lambda query: captured.setdefault("query", query) or "结构化行情数据"},
+    )
+
+    assert results[0].status == "ok"
+    assert "question=今年涨跌幅、当前股价、最新财报亏损多少" in captured["query"]
+
+
+def test_structured_market_data_query_formats_sector_index_and_fund(monkeypatch):
+    from agents.langchain_runtime.tools import structured_stock_data
+
+    monkeypatch.setattr(
+        structured_stock_data,
+        "_get_market_service",
+        lambda: _FakeMarketService(),
+    )
+
+    sector_text = structured_stock_data.structured_market_data_query("target_type=sector; target=半导体")
+    index_text = structured_stock_data.structured_market_data_query("target_type=index; target=沪深300")
+    fund_text = structured_stock_data.structured_market_data_query("target_type=fund; target=中证白酒基金")
+
+    assert "## 结构化板块数据" in sector_text
+    assert "半导体板块最新行情" in sector_text
+    assert "## 结构化指数数据" in index_text
+    assert "沪深300 最新点位 涨跌幅" in index_text
+    assert "## 结构化基金数据" in fund_text
+    assert "中证白酒基金 基金 净值 规模" in fund_text
+
+
 def test_tavily_search_query_formats_results(monkeypatch):
     from datetime import date
 
@@ -234,6 +313,91 @@ def test_general_chat_planner_uses_semantic_json_for_synonyms(monkeypatch):
     assert "上车" in captured["messages"][-1]["content"]
 
 
+def test_general_chat_planner_llm_decides_stock_field_data_needs(monkeypatch):
+    import json
+
+    from agents.langchain_runtime.general_chat import planner
+
+    class FakeModel:
+        def invoke(self, messages):
+            return _Token(
+                json.dumps(
+                    {
+                        "target_type": "single_stock",
+                        "targets": ["300308"],
+                        "answer_mode": "stock_analysis",
+                        "needs_current_time": True,
+                        "needs_web_search": True,
+                        "needs_stock_resolution": False,
+                        "needs_market_data": True,
+                        "needs_financial_data": True,
+                        "needs_sentiment": False,
+                        "needs_advisor": True,
+                        "needs_buffett": False,
+                        "stock_mentions": [],
+                        "stock_codes": ["300308"],
+                        "topic_type": "stock_field_data_request",
+                        "missing_fields": [],
+                        "confidence": 0.91,
+                        "reason": "用户询问当前股价、今年涨跌幅和最新财报亏损，必须调用结构化行情和财务数据。",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+    monkeypatch.setattr(planner, "resolve_llm_settings", lambda **kwargs: object())
+    monkeypatch.setattr(planner, "create_chat_model", lambda **kwargs: FakeModel())
+
+    decision = planner.plan_general_chat("300308今年涨跌幅、当前股价、最新财报亏损多少", [], selected_tools=[])
+
+    assert decision.needs_market_data is True
+    assert decision.needs_financial_data is True
+    assert decision.needs_advisor is True
+    assert decision.topic_type == "stock_field_data_request"
+
+
+def test_general_chat_planner_does_not_override_llm_tool_needs_with_fallback_keywords(monkeypatch):
+    import json
+
+    from agents.langchain_runtime.general_chat import planner
+
+    class FakeModel:
+        def invoke(self, messages):
+            return _Token(
+                json.dumps(
+                    {
+                        "target_type": "single_stock",
+                        "targets": ["300308"],
+                        "answer_mode": "chat",
+                        "needs_current_time": False,
+                        "needs_web_search": False,
+                        "needs_stock_resolution": False,
+                        "needs_market_data": False,
+                        "needs_financial_data": False,
+                        "needs_sentiment": False,
+                        "needs_advisor": False,
+                        "needs_buffett": False,
+                        "stock_mentions": [],
+                        "stock_codes": ["300308"],
+                        "topic_type": "general_chat",
+                        "missing_fields": [],
+                        "confidence": 0.8,
+                        "reason": "测试 LLM 成功时不被 fallback 覆盖。",
+                    },
+                    ensure_ascii=False,
+                )
+            )
+
+    monkeypatch.setattr(planner, "resolve_llm_settings", lambda **kwargs: object())
+    monkeypatch.setattr(planner, "create_chat_model", lambda **kwargs: FakeModel())
+
+    decision = planner.plan_general_chat("300308今年涨跌幅、当前股价、最新财报亏损多少", [], selected_tools=[])
+
+    assert decision.needs_market_data is False
+    assert decision.needs_financial_data is False
+    assert decision.needs_web_search is False
+
+
 def test_general_chat_tool_plan_resolves_name_and_blocks_unselected_buffett():
     from agents.langchain_runtime.general_chat.planner import PlannerDecision
     from agents.langchain_runtime.general_chat.tool_plan import build_tool_plan
@@ -259,12 +423,208 @@ def test_general_chat_tool_plan_resolves_name_and_blocks_unselected_buffett():
     assert result.entities[0].code == "600519"
     assert "stock_resolver" in tool_names
     assert "current_time" in tool_names
-    assert "mx_data" in tool_names
+    assert "structured_market_data" in tool_names
+    assert "mx_data" not in tool_names
     assert "mx_search" in tool_names
     assert "tavily_search" in tool_names
     assert "advisor" in tool_names
     assert "buffett" not in tool_names
     assert any("未显式启用" in gap for gap in result.gaps)
+
+
+def test_general_chat_tool_plan_uses_structured_data_for_single_stock():
+    from agents.langchain_runtime.general_chat.entities import StockEntity
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+    from agents.langchain_runtime.general_chat.tool_plan import build_tool_plan
+
+    result = build_tool_plan(
+        PlannerDecision(
+            target_type="single_stock",
+            needs_current_time=True,
+            needs_web_search=True,
+            needs_market_data=True,
+            needs_financial_data=True,
+            needs_sentiment=True,
+            needs_advisor=True,
+            stock_codes=["300308"],
+            topic_type="stock_investment_judgement",
+            confidence=0.9,
+        ),
+        resolved_entities=[StockEntity(code="300308", name="中际旭创", confidence=0.95)],
+    )
+    tool_names = [step.tool for step in result.steps]
+
+    assert "structured_market_data" in tool_names
+    assert "mx_data" not in tool_names
+    assert tool_names.index("structured_market_data") < tool_names.index("mx_search")
+    assert "target_type=single_stock" in next(step.input for step in result.steps if step.tool == "structured_market_data")
+    assert "中际旭创(300308)" in next(step.input for step in result.steps if step.tool == "structured_market_data")
+
+
+def test_general_chat_planner_classifies_sector_index_fund_and_concept_without_model(monkeypatch):
+    from agents.langchain_runtime.general_chat import planner
+
+    monkeypatch.setattr(planner, "resolve_llm_settings", lambda **kwargs: (_ for _ in ()).throw(RuntimeError("no llm")))
+
+    sector = planner.plan_general_chat("半导体板块最近怎么看", [], selected_tools=[])
+    index = planner.plan_general_chat("沪深300今年走势和估值", [], selected_tools=[])
+    fund = planner.plan_general_chat("中证白酒基金还能买吗", [], selected_tools=[])
+    concept = planner.plan_general_chat("ROE 是什么意思", [], selected_tools=[])
+    casual = planner.plan_general_chat("你好，帮我总结一下仓位管理原则", [], selected_tools=[])
+
+    assert sector.target_type == "sector"
+    assert sector.targets == ["半导体"]
+    assert sector.needs_market_data is True
+    assert sector.needs_web_search is True
+    assert index.target_type == "index"
+    assert index.targets == ["沪深300"]
+    assert index.needs_market_data is True
+    assert fund.target_type == "fund"
+    assert fund.targets == ["中证白酒基金"]
+    assert fund.needs_market_data is True
+    assert concept.target_type == "concept"
+    assert concept.needs_web_search is False
+    assert casual.target_type == "general_chat"
+    assert casual.needs_market_data is False
+
+
+def test_general_chat_planner_detects_stock_price_performance_and_report_fields(monkeypatch):
+    from agents.langchain_runtime.general_chat import planner
+
+    monkeypatch.setattr(planner, "resolve_llm_settings", lambda **kwargs: (_ for _ in ()).throw(RuntimeError("no llm")))
+
+    decision = planner.plan_general_chat("300308今年涨跌幅、当前股价、最新财报亏损多少", [], selected_tools=[])
+
+    assert decision.target_type == "single_stock"
+    assert decision.stock_codes == ["300308"]
+    assert decision.needs_market_data is True
+    assert decision.needs_financial_data is True
+    assert decision.needs_advisor is True
+
+
+def test_general_chat_tool_plan_uses_structured_data_for_sector_index_and_fund():
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+    from agents.langchain_runtime.general_chat.tool_plan import build_tool_plan
+
+    sector = build_tool_plan(
+        PlannerDecision(
+            target_type="sector",
+            targets=["半导体"],
+            needs_current_time=True,
+            needs_web_search=True,
+            needs_market_data=True,
+            needs_financial_data=True,
+            needs_sentiment=True,
+            topic_type="sector_analysis",
+        )
+    )
+    index = build_tool_plan(
+        PlannerDecision(
+            target_type="index",
+            targets=["沪深300"],
+            needs_current_time=True,
+            needs_web_search=True,
+            needs_market_data=True,
+            topic_type="index_analysis",
+        )
+    )
+    fund = build_tool_plan(
+        PlannerDecision(
+            target_type="fund",
+            targets=["中证白酒基金"],
+            needs_current_time=True,
+            needs_web_search=True,
+            needs_market_data=True,
+            needs_financial_data=True,
+            topic_type="fund_analysis",
+        )
+    )
+
+    for plan in (sector, index, fund):
+        tools = [step.tool for step in plan.steps]
+        assert "stock_resolver" not in tools
+        assert "structured_market_data" in tools
+        assert "mx_data" not in tools
+        assert "tavily_search" in tools
+
+    assert "target_type=sector" in next(step.input for step in sector.steps if step.tool == "structured_market_data")
+    assert "target=半导体" in next(step.input for step in sector.steps if step.tool == "structured_market_data")
+    assert "target_type=index" in next(step.input for step in index.steps if step.tool == "structured_market_data")
+    assert "target=沪深300" in next(step.input for step in index.steps if step.tool == "structured_market_data")
+    assert "target_type=fund" in next(step.input for step in fund.steps if step.tool == "structured_market_data")
+    assert "target=中证白酒基金" in next(step.input for step in fund.steps if step.tool == "structured_market_data")
+
+
+def test_general_chat_tool_plan_keeps_concept_and_general_chat_lightweight():
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+    from agents.langchain_runtime.general_chat.tool_plan import build_tool_plan
+
+    concept = build_tool_plan(PlannerDecision(target_type="concept", topic_type="concept_explanation"))
+    casual = build_tool_plan(PlannerDecision(target_type="general_chat", topic_type="general_chat"))
+    latest_concept = build_tool_plan(
+        PlannerDecision(
+            target_type="concept",
+            topic_type="concept_current_context",
+            needs_current_time=True,
+            needs_web_search=True,
+        )
+    )
+
+    assert concept.steps == []
+    assert casual.steps == []
+    assert [step.tool for step in latest_concept.steps] == ["current_time", "tavily_search"]
+
+
+def test_general_chat_pipeline_handles_sector_without_stock_resolution(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    captured = {"structured_queries": [], "tavily_queries": []}
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            yield _Token("板块回答")
+
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(
+        pipeline,
+        "structured_market_data_query",
+        lambda query: captured["structured_queries"].append(query) or "结构化行情数据: 半导体板块行情",
+    )
+    monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 半导体行业研报")
+    monkeypatch.setattr(
+        pipeline,
+        "tavily_search_query",
+        lambda query, max_results=None, time_range=None: captured["tavily_queries"].append(query) or "Tavily: 半导体最新网页",
+    )
+    monkeypatch.setattr(pipeline, "run_advisor", lambda prompt, max_answer_chars=None: "advisor: 半导体板块观察")
+
+    events = list(pipeline.general_chat_stream("半导体板块最近怎么看", [], selected_tools=[]))
+    text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
+    traces = [event for event in events if event.get("type") == "trace"]
+
+    assert "板块回答" in text
+    assert captured["structured_queries"]
+    assert "target_type=sector" in captured["structured_queries"][0]
+    assert "target=半导体" in captured["structured_queries"][0]
+    assert captured["tavily_queries"]
+    assert not any(event.get("stage") == "clarification_needed" for event in events)
+    assert next(event for event in traces if event.get("stage") == "intent")["payload"]["topic_type"] in {
+        "general_finance",
+        "sector_analysis",
+    }
+    assert next(event for event in traces if event.get("stage") == "intent")["payload"]["target_type"] == "sector"
 
 
 def test_general_chat_resolver_extracts_unique_stock_candidate():
@@ -323,6 +683,52 @@ def test_general_chat_resolver_requires_clarification_for_ambiguous_candidates()
     assert "长电科技(600584)" in result.clarification
 
 
+def test_stock_resolver_supports_code_name_abbreviation_and_pinyin():
+    from agents.langchain_runtime.general_chat.stock_resolver import lookup_stock_candidates
+
+    by_code = lookup_stock_candidates("600584")
+    by_name = lookup_stock_candidates("长电科技")
+    by_short = lookup_stock_candidates("长电")
+    by_pinyin = lookup_stock_candidates("changdiankeji")
+    by_initials = lookup_stock_candidates("wly")
+
+    assert by_code[0].code == "600584"
+    assert by_code[0].name == "长电科技"
+    assert by_name[0].code == "600584"
+    assert by_short[0].code == "600584"
+    assert by_pinyin[0].code == "600584"
+    assert by_initials[0].code == "000858"
+    assert by_initials[0].name == "五粮液"
+
+
+def test_stock_resolver_ranks_exact_match_before_fuzzy_candidates():
+    from agents.langchain_runtime.general_chat.stock_resolver import lookup_stock_candidates
+
+    candidates = lookup_stock_candidates("长电")
+
+    assert candidates[0].code == "600584"
+    assert candidates[0].confidence > 0.9
+    assert len({item.code for item in candidates}) == len(candidates)
+
+
+def test_general_chat_resolver_resolves_code_with_local_stock_name():
+    from agents.langchain_runtime.general_chat.entity_resolution import resolve_stock_candidates
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+
+    decision = PlannerDecision(
+        needs_market_data=True,
+        stock_codes=["600584"],
+        topic_type="stock_investment_judgement",
+        confidence=0.8,
+    )
+
+    result = resolve_stock_candidates("600584 这个股票怎样", decision)
+
+    assert result.entities[0].code == "600584"
+    assert result.entities[0].name == "长电科技"
+    assert result.needs_clarification is False
+
+
 def test_general_chat_pipeline_builds_evidence_context_without_bound_agent_tools(monkeypatch):
     from agents.langchain_runtime.general_chat import pipeline
     from agents.langchain_runtime.general_chat.planner import PlannerDecision
@@ -362,7 +768,7 @@ def test_general_chat_pipeline_builds_evidence_context_without_bound_agent_tools
     monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
     monkeypatch.setattr(pipeline, "tavily_search_query", lambda query: "Tavily: 白酒行业最新政策")
     monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 贵州茅台公告")
-    monkeypatch.setattr(pipeline, "mx_data_query", lambda query: "MX数据: 600519 PE 25 ROE 30%")
+    monkeypatch.setattr(pipeline, "structured_market_data_query", lambda query: "结构化行情数据: 600519 PE 25 ROE 30%")
     monkeypatch.setattr(
         pipeline,
         "run_advisor",
@@ -375,10 +781,10 @@ def test_general_chat_pipeline_builds_evidence_context_without_bound_agent_tools
 
     assert "综合回答" in text
     assert "## Evidence Context" in system_context
-    assert "MX数据: 600519 PE 25 ROE 30%" in system_context
+    assert "结构化行情数据: 600519 PE 25 ROE 30%" in system_context
     assert "MX资讯: 贵州茅台公告" in system_context
     assert "advisor: 稳健观察" in system_context
-    assert "MX数据: 600519 PE 25 ROE 30%" in captured["advisor_inputs"][0]
+    assert "结构化行情数据: 600519 PE 25 ROE 30%" in captured["advisor_inputs"][0]
 
 
 def test_general_chat_pipeline_requires_tavily_for_stock_analysis_and_shows_web_sources(monkeypatch):
@@ -435,7 +841,7 @@ def test_general_chat_pipeline_requires_tavily_for_stock_analysis_and_shows_web_
     monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
     monkeypatch.setattr(pipeline, "tavily_search_query", fake_tavily)
     monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 长电科技公告")
-    monkeypatch.setattr(pipeline, "mx_data_query", lambda query: "MX数据: 600584 PE 35 ROE 12%")
+    monkeypatch.setattr(pipeline, "structured_market_data_query", lambda query: "结构化行情数据: 600584 PE 35 ROE 12%")
     monkeypatch.setattr(pipeline, "run_advisor", lambda prompt, max_answer_chars=None: "advisor: 结合偏好谨慎观察")
 
     events = list(pipeline.general_chat_stream("长电这个股票怎样", [], selected_tools=[]))
@@ -448,6 +854,63 @@ def test_general_chat_pipeline_requires_tavily_for_stock_analysis_and_shows_web_
     assert "https://example.com/news-1" in system_context
     assert "## 网页来源" in text
     assert "长电科技最新公告" in text
+
+
+def test_general_chat_pipeline_emits_observable_trace_events(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.general_chat.entity_resolution import CandidateStock
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+    from agents.langchain_runtime.llm_factory import LLMSettings
+
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+    decision = PlannerDecision(
+        needs_current_time=True,
+        needs_stock_resolution=True,
+        needs_market_data=True,
+        needs_financial_data=True,
+        needs_sentiment=True,
+        needs_advisor=True,
+        stock_mentions=["长电"],
+        topic_type="stock_investment_judgement",
+        confidence=0.91,
+    )
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            yield _Token("综合回答")
+
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+    monkeypatch.setattr(pipeline, "plan_general_chat", lambda *args, **kwargs: decision)
+    monkeypatch.setattr(
+        pipeline,
+        "lookup_stock_candidates",
+        lambda mention: [CandidateStock(code="600584", name="长电科技", market="SH", confidence=0.92, source="fixture")],
+    )
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(pipeline, "tavily_search_query", lambda query, max_results=None, time_range=None: "Tavily: 来源")
+    monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 长电科技公告")
+    monkeypatch.setattr(pipeline, "structured_market_data_query", lambda query: "结构化行情数据: 600584 PE 35 ROE 12%")
+    monkeypatch.setattr(pipeline, "run_advisor", lambda prompt, max_answer_chars=None: "advisor: 结合偏好谨慎观察")
+
+    events = list(pipeline.general_chat_stream("长电这个股票怎样", [], selected_tools=[]))
+    traces = [event for event in events if event.get("type") == "trace"]
+    stages = [event.get("stage") for event in traces]
+
+    assert stages == ["intent", "entity_resolution", "tool_plan", "tool_results"]
+    assert traces[0]["payload"]["topic_type"] == "stock_investment_judgement"
+    assert traces[1]["payload"]["entities"][0]["code"] == "600584"
+    assert "structured_market_data" in traces[2]["payload"]["tools"]
+    assert "tavily_search" in traces[2]["payload"]["tools"]
+    assert traces[3]["payload"]["ok_tools"]
 
 
 def test_general_chat_pipeline_keeps_preferences_out_of_planner_but_in_final_answer(monkeypatch):
@@ -551,7 +1014,7 @@ def test_general_chat_pipeline_searches_gaps_before_final_answer(monkeypatch):
     monkeypatch.setattr(pipeline, "plan_general_chat", lambda *args, **kwargs: decision)
     monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
     monkeypatch.setattr(pipeline, "tavily_search_query", fake_tavily)
-    monkeypatch.setattr(pipeline, "mx_data_query", lambda query: "金融数据查询异常: MX 数据失败")
+    monkeypatch.setattr(pipeline, "structured_market_data_query", lambda query: "结构化行情数据查询异常: MX 数据失败")
 
     events = list(pipeline.general_chat_stream("五粮液舆情怎么样", [], selected_tools=[]))
     text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
@@ -605,7 +1068,7 @@ def test_general_chat_pipeline_shows_unresolved_gaps_when_gap_search_fails(monke
     monkeypatch.setattr(pipeline, "plan_general_chat", lambda *args, **kwargs: decision)
     monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
     monkeypatch.setattr(pipeline, "tavily_search_query", fake_tavily)
-    monkeypatch.setattr(pipeline, "mx_data_query", lambda query: "金融数据查询异常: MX 数据失败")
+    monkeypatch.setattr(pipeline, "structured_market_data_query", lambda query: "结构化行情数据查询异常: MX 数据失败")
 
     events = list(pipeline.general_chat_stream("五粮液舆情怎么样", [], selected_tools=[]))
     text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
@@ -613,6 +1076,62 @@ def test_general_chat_pipeline_shows_unresolved_gaps_when_gap_search_fails(monke
     assert len(captured["tavily_queries"]) == 2
     assert "## 未获取数据" in text
     assert "MX 数据失败" in text
+
+
+def test_general_chat_evidence_labels_source_quality():
+    from agents.langchain_runtime.general_chat.evidence import ToolExecutionResult, build_evidence, format_evidence_context
+
+    evidence = build_evidence(
+        [
+            ToolExecutionResult(tool="mx_data", category="market_data", output="MX数据: 000858 PE 20 ROE 18%"),
+            ToolExecutionResult(tool="mx_search", category="sentiment", output="MX资讯: 五粮液公告"),
+            ToolExecutionResult(
+                tool="tavily_search",
+                category="web_search",
+                output=(
+                    "## Tavily 联网搜索结果\n"
+                    "### 1. 五粮液新闻\n"
+                    "来源: https://example.com/wly | 相关度: 0.9\n"
+                    "发布时间: 2026-06-07\n"
+                    "网页新闻摘要\n"
+                ),
+            ),
+            ToolExecutionResult(tool="advisor", category="advisor", output="advisor: 谨慎观察"),
+        ]
+    )
+
+    by_source = {item.source: item for item in evidence}
+    assert by_source["mx_data"].source_kind == "a_share_market_data"
+    assert by_source["mx_data"].reliability == "high"
+    assert by_source["mx_search"].source_kind == "a_share_disclosure_news"
+    assert by_source["tavily_search"].source_kind == "web_news"
+    assert by_source["tavily_search"].freshness == "recent"
+    assert by_source["advisor"].source_kind == "model_reasoning"
+
+    context = format_evidence_context(evidence)
+    assert "quality:" in context
+    assert "source_kind=a_share_market_data" in context
+    assert "source_kind=web_news" in context
+
+
+def test_general_chat_evidence_keeps_large_structured_market_excerpt():
+    from agents.langchain_runtime.general_chat.evidence import ToolExecutionResult, build_evidence, format_evidence_context
+
+    long_output = "结构化行情数据\n" + ("A" * 12000) + "\n关键字段: 最新财报亏损额"
+    evidence = build_evidence(
+        [
+            ToolExecutionResult(
+                tool="structured_market_data",
+                category="structured_market_data",
+                output=long_output,
+            )
+        ]
+    )
+
+    context = format_evidence_context(evidence)
+
+    assert "关键字段: 最新财报亏损额" in evidence[0].raw_excerpt
+    assert "关键字段: 最新财报亏损额" in context
 
 
 def test_general_chat_pipeline_runs_sentiment_ai_on_existing_evidence(monkeypatch):
@@ -906,11 +1425,34 @@ def test_coordinator_general_chat_uses_financial_tools(monkeypatch):
         )
     )
 
-    assert captured["tool_names"] == ["current_time", "tavily_search", "mx_search", "mx_data"]
+    assert captured["tool_names"] == ["current_time", "tavily_search", "mx_search", "structured_market_data"]
     assert "必须优先基于工具返回的信息" in captured["system_prompt"]
     assert captured["payload"]["messages"][0]["role"] == "system"
     assert captured["payload"]["messages"][-1]["content"] == "解释一下分散投资"
     assert {"type": "delta", "content": "工具增强回答"} in events
+
+
+def test_coordinator_general_prefetch_uses_structured_market_data(monkeypatch):
+    from agents.langchain_runtime import coordinator
+
+    captured = {}
+
+    monkeypatch.setattr(coordinator, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(coordinator, "tavily_search_query", lambda query: "Tavily: 网页")
+    monkeypatch.setattr(coordinator, "mx_search_query", lambda query: "MX资讯: 公告")
+    monkeypatch.setattr(
+        coordinator,
+        "structured_market_data_query",
+        lambda query: captured.update({"structured_query": query}) or "结构化行情数据: 当前股价 涨跌幅",
+    )
+
+    context = coordinator._build_general_research_context("300308今年涨跌幅、当前股价、最新财报亏损多少")
+
+    assert "structured_query" in captured
+    assert "target_type=single_stock" in captured["structured_query"]
+    assert "target=300308" in captured["structured_query"]
+    assert "结构化行情数据" in context
+    assert "mx_data" not in context
 
 
 def test_coordinator_general_chat_prefetches_research_context(monkeypatch):
@@ -1150,6 +1692,85 @@ def test_chat_stream_loads_database_context_and_saves_chat(monkeypatch):
             "title": "贵州茅台 AI 对话",
         }
     ]
+
+
+def test_general_chat_stream_service_uses_structured_market_data_evidence(monkeypatch):
+    from agents.langchain_runtime.general_chat import pipeline
+    from agents.langchain_runtime.llm_factory import LLMSettings
+    from app.services import chat_service, history_service, preference_service, record_service
+
+    captured = {"structured_queries": []}
+    saved_messages = []
+    settings = LLMSettings(
+        provider="openai-compatible",
+        model="qwen-test",
+        api_key="test-key",
+        base_url="https://example.test/v1",
+        timeout=180,
+        temperature=0.3,
+        max_tokens=1600,
+    )
+
+    class FakeStreamingModel:
+        def stream(self, messages):
+            captured["messages"] = messages
+            yield _Token("已获取结构化实时数据")
+
+    async def fake_session(**kwargs):
+        return {"success": True, "session": {"id": 303, "stock_code": None, "stock_name": None}}
+
+    async def fake_empty_context(**kwargs):
+        return []
+
+    async def fake_preference_context(db, user_id="default"):
+        return ""
+
+    async def fake_save_message(**kwargs):
+        saved_messages.append(kwargs)
+        return {"success": True, "message": {"id": len(saved_messages)}}
+
+    async def fake_save_analysis(**kwargs):
+        captured["analysis"] = kwargs
+        return {"success": True, "id": 404}
+
+    monkeypatch.delenv("GENERAL_CHAT_PIPELINE", raising=False)
+    monkeypatch.setattr(pipeline, "resolve_llm_settings", lambda **kwargs: settings)
+    monkeypatch.setattr(pipeline, "create_chat_model", lambda **kwargs: FakeStreamingModel())
+    monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
+    monkeypatch.setattr(
+        pipeline,
+        "structured_market_data_query",
+        lambda query: captured["structured_queries"].append(query)
+        or "## 结构化个股数据\n### 数据摘要\n- 当前价: 1179.99元\n- 最近交易日涨跌幅: -7.813%\n- 今年以来涨跌幅: 93.44%\n- 最新报告期: 2026一季报，归母净利润57.35亿元",
+    )
+    monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 公告")
+    monkeypatch.setattr(pipeline, "tavily_search_query", lambda query, max_results=None, time_range=None: "Tavily: 网页")
+    monkeypatch.setattr(pipeline, "run_advisor", lambda prompt, max_answer_chars=None: "advisor: 已读取结构化数据")
+    monkeypatch.setattr(record_service, "get_or_create_conversation_session", fake_session)
+    monkeypatch.setattr(record_service, "get_recent_conversation_context_messages", fake_empty_context)
+    monkeypatch.setattr(record_service, "save_conversation_message", fake_save_message)
+    monkeypatch.setattr(preference_service, "get_preference_context", fake_preference_context)
+    monkeypatch.setattr(history_service, "get_chat_context_messages", fake_empty_context)
+    monkeypatch.setattr(history_service, "save_analysis", fake_save_analysis)
+
+    events = list(
+        chat_service.iter_general_chat_stream_events(
+            "300308今年涨跌幅、当前股价、最新财报亏损多少",
+            history=[],
+            selected_tools=[],
+            user_id="u1",
+        )
+    )
+    text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
+    traces = [event for event in events if event.get("type") == "trace"]
+    system_context = "\n".join(item["content"] for item in captured["messages"] if item["role"] == "system")
+
+    assert captured["structured_queries"]
+    assert "question=300308今年涨跌幅、当前股价、最新财报亏损多少" in captured["structured_queries"][0]
+    assert any("structured_market_data" in event["payload"].get("tools", []) for event in traces if event.get("stage") == "tool_plan")
+    assert "当前价: 1179.99元" in system_context
+    assert "今年以来涨跌幅: 93.44%" in system_context
+    assert "已获取结构化实时数据" in text
 
 
 def test_buffett_stream_saves_report_to_history(monkeypatch):
@@ -1405,6 +2026,106 @@ class _ToolMessage:
     def __init__(self, content):
         self.content = content
         self.content_blocks = [{"type": "text", "text": content}]
+
+
+class _FakeMarketService:
+    @staticmethod
+    def query_financial_data(query):
+        return {
+            "success": True,
+            "query": query,
+            "tables": [
+                {
+                    "name": "generic",
+                    "fieldnames": ["指标", "数值"],
+                    "rows": [{"指标": "查询", "数值": query}],
+                }
+            ],
+        }
+
+    @staticmethod
+    def get_stock_quote(code):
+        return {
+            "success": True,
+            "query": f"{code} 最新价 涨跌幅",
+            "tables": [
+                {
+                    "name": "quote",
+                    "fieldnames": ["指标", "数值"],
+                    "rows": [{"指标": "最新价", "数值": "18.88"}, {"指标": "涨跌幅", "数值": "2.31%"}],
+                }
+            ],
+        }
+
+    @staticmethod
+    def get_stock_financial(code):
+        return {
+            "success": True,
+            "query": f"{code} 净资产收益率",
+            "tables": [
+                {
+                    "name": "financial",
+                    "fieldnames": ["指标", "数值"],
+                    "rows": [{"指标": "净资产收益率", "数值": "12.5%"}],
+                }
+            ],
+        }
+
+    @staticmethod
+    def get_stock_profile(code):
+        return {
+            "success": True,
+            "query": f"{code} 主营业务",
+            "tables": [
+                {
+                    "name": "profile",
+                    "fieldnames": ["项目", "内容"],
+                    "rows": [{"项目": "主营业务", "内容": "电子元件"}],
+                }
+            ],
+        }
+
+    @staticmethod
+    def get_stock_holders(code):
+        return {
+            "success": True,
+            "query": f"{code} 十大股东",
+            "tables": [
+                {
+                    "name": "holders",
+                    "fieldnames": ["股东", "持股比例"],
+                    "rows": [{"股东": "十大股东A", "持股比例": "5%"}],
+                }
+            ],
+        }
+
+    @staticmethod
+    def get_index_quote(index_name):
+        return {
+            "success": True,
+            "query": f"{index_name} 最新点位 涨跌幅",
+            "tables": [
+                {
+                    "name": "index",
+                    "fieldnames": ["指标", "数值"],
+                    "rows": [{"指标": "涨跌幅", "数值": "1.2%"}],
+                }
+            ],
+        }
+
+    @staticmethod
+    def get_sector_quote(sector_name):
+        return {
+            "success": True,
+            "query": f"{sector_name}板块最新行情",
+            "tables": [
+                {
+                    "name": "sector",
+                    "fieldnames": ["指标", "数值"],
+                    "rows": [{"指标": "涨跌幅", "数值": "2.1%"}],
+                }
+            ],
+        }
 
 
 class _AsyncContext:

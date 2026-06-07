@@ -50,14 +50,26 @@ def build_tool_plan(
         steps.append(ToolStep(tool="current_time", reason="需要确认当前日期和数据时点。", required=True))
 
     stock_label = _stock_label(entities)
+    target_label = _target_label(decision, stock_label)
     stock_deps = ["stock_resolver"] if decision.needs_stock_resolution and decision.stock_mentions else []
 
-    if (decision.needs_market_data or decision.needs_financial_data or decision.needs_advisor) and has_stock_code:
+    if _supports_structured_market_data(decision):
         steps.append(
             ToolStep(
-                tool="mx_data",
-                input=f"{stock_label} 行情 估值 财务",
-                reason="需要行情、估值或财务证据。",
+                tool="structured_market_data",
+                input=_structured_market_data_query_for_target(decision, target_label),
+                reason=f"需要结构化查询{_target_type_label(decision.target_type)}的行情、基本面或历史对比数据。",
+                required=decision.needs_market_data or decision.needs_financial_data,
+            )
+        )
+    elif decision.target_type == "single_stock" and (
+        decision.needs_market_data or decision.needs_financial_data or decision.needs_advisor
+    ) and has_stock_code:
+        steps.append(
+            ToolStep(
+                tool="structured_market_data",
+                input=_structured_market_data_query_for_target(decision, stock_label),
+                reason="需要通过后端结构化接口查询个股行情、财务、公司概况和股东数据。",
                 depends_on=stock_deps,
                 required=decision.needs_market_data or decision.needs_financial_data,
             )
@@ -69,18 +81,18 @@ def build_tool_plan(
         steps.append(
             ToolStep(
                 tool="mx_search",
-                input=f"{stock_label} 最新 资讯 公告 研报".strip(),
-                reason="需要 A 股新闻、公告、研报或舆情证据。",
+                input=f"{target_label} 最新 资讯 公告 研报".strip(),
+                reason=f"需要{_target_type_label(decision.target_type)}相关资讯、公告、研报或舆情证据。",
                 depends_on=stock_deps,
             )
         )
 
-    is_stock_analysis = bool(entities) or decision.needs_stock_resolution or decision.needs_market_data or decision.needs_financial_data
+    is_stock_analysis = decision.target_type == "single_stock" and (bool(entities) or decision.needs_stock_resolution)
     if is_stock_analysis or decision.needs_web_search or decision.needs_sentiment or decision.needs_advisor:
         steps.append(
             ToolStep(
                 tool="tavily_search",
-                input=f"{stock_label} 最新 金融 市场 行业".strip(),
+                input=f"{target_label} 最新 金融 市场 行业".strip(),
                 reason="需要宏观、行业、海外或跨市场最新信息。",
                 depends_on=stock_deps,
             )
@@ -91,7 +103,7 @@ def build_tool_plan(
             ToolStep(
                 tool="advisor",
                 reason="需要基于证据和用户偏好生成投资参考。",
-                depends_on=["mx_data", "mx_search", "tavily_search"],
+                depends_on=["structured_market_data", "mx_search", "tavily_search"],
             )
         )
 
@@ -140,6 +152,46 @@ def _stock_label(entities: list[StockEntity]) -> str:
         elif entity.name:
             labels.append(entity.name)
     return " ".join(labels)
+
+
+def _target_label(decision: PlannerDecision, stock_label: str) -> str:
+    if decision.target_type == "single_stock":
+        return stock_label
+    if decision.targets:
+        return " ".join(target for target in decision.targets if target)
+    labels = {
+        "market": "A股市场",
+        "macro": "宏观政策",
+        "concept": "金融概念",
+        "general_chat": "通用问题",
+    }
+    return labels.get(decision.target_type, "")
+
+
+def _supports_structured_market_data(decision: PlannerDecision) -> bool:
+    return decision.target_type in {"sector", "industry", "index", "fund", "market"} and (
+        decision.needs_market_data or decision.needs_financial_data or decision.needs_advisor
+    )
+
+
+def _structured_market_data_query_for_target(decision: PlannerDecision, fallback_label: str) -> str:
+    target = _target_label(decision, fallback_label).strip() or fallback_label.strip()
+    return f"target_type={decision.target_type}; target={target}"
+
+
+def _target_type_label(target_type: str) -> str:
+    labels = {
+        "single_stock": "个股",
+        "sector": "板块",
+        "industry": "行业",
+        "index": "指数",
+        "fund": "基金",
+        "market": "市场",
+        "macro": "宏观",
+        "concept": "概念",
+        "general_chat": "通用问题",
+    }
+    return labels.get(target_type, "目标")
 
 
 def _dedupe_steps(steps: list[ToolStep]) -> list[ToolStep]:

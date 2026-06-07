@@ -11,8 +11,8 @@ from agents.langchain_runtime.llm_factory import create_chat_model, resolve_llm_
 from agents.langchain_runtime.observability import llm_done_event, llm_error_event, llm_start_event, start_timer
 from agents.langchain_runtime.tools.buffett import buffett_query
 from agents.langchain_runtime.tools.current_time import current_time_query
-from agents.langchain_runtime.tools.mx_data import mx_data_query
 from agents.langchain_runtime.tools.mx_search import mx_search_query
+from agents.langchain_runtime.tools.structured_stock_data import structured_market_data_query
 from agents.langchain_runtime.tools.tavily_search import tavily_search_query
 
 from .entity_resolution import lookup_stock_candidates, resolve_stock_candidates
@@ -45,7 +45,13 @@ def general_chat_stream(
     yield {"type": "status", "stage": "planning", "content": "正在判断是否需要工具...\n"}
 
     decision = plan_general_chat(user_message, _history_for_planner(history), selected_tools=selected_tools)
-    resolution = resolve_stock_candidates(user_message, decision, candidate_lookup=lookup_stock_candidates)
+    yield _trace_intent(decision)
+    resolution = (
+        resolve_stock_candidates(user_message, decision, candidate_lookup=lookup_stock_candidates)
+        if decision.target_type == "single_stock"
+        else _empty_resolution()
+    )
+    yield _trace_entity_resolution(resolution)
     if resolution.needs_clarification:
         yield {"type": "status", "stage": "clarification_needed", "content": "需要确认股票标的。\n"}
         yield {"type": "delta", "content": resolution.clarification}
@@ -53,6 +59,7 @@ def general_chat_stream(
 
     plan = build_tool_plan(decision, selected_tools=selected_tools, resolved_entities=resolution.entities)
     plan.gaps.extend(gap for gap in resolution.gaps if gap not in plan.gaps)
+    yield _trace_tool_plan(plan)
 
     if plan.needs_clarification:
         yield {"type": "status", "stage": "clarification_needed", "content": "需要补充关键信息。\n"}
@@ -66,7 +73,7 @@ def general_chat_stream(
         user_message,
         {
             "current_time": lambda _: current_time_query(),
-            "mx_data": mx_data_query,
+            "structured_market_data": structured_market_data_query,
             "mx_search": mx_search_query,
             "tavily_search": _latest_tavily_search_query,
             "sentiment_ai": run_sentiment_on_evidence,
@@ -74,10 +81,12 @@ def general_chat_stream(
             "buffett": buffett_query,
         },
     )
+    yield _trace_tool_results(tool_results)
     evidence = build_evidence(tool_results, plan.gaps)
     unresolved_gaps = _collect_gaps(evidence)
     if unresolved_gaps:
         yield {"type": "status", "stage": "gap_search", "content": "正在补充检索信息缺口...\n"}
+        yield _trace_gap_search(unresolved_gaps)
         supplemental_results = _search_gaps_with_tavily(user_message, unresolved_gaps)
         supplemental_evidence = build_evidence(supplemental_results, [])
         evidence.extend(supplemental_evidence)
@@ -96,6 +105,125 @@ def general_chat_stream(
         yield {"type": "delta", "content": f"\n\n{source_text}"}
     if gap_text:
         yield {"type": "delta", "content": f"\n\n{gap_text}"}
+
+
+def _trace_event(stage: str, title: str, items: list[str], payload: dict) -> dict:
+    content = f"**{title}**\n" + "\n".join(f"- {item}" for item in items if item)
+    return {"type": "trace", "stage": stage, "title": title, "content": content, "payload": payload}
+
+
+def _empty_resolution():
+    from .entity_resolution import StockResolutionResult
+
+    return StockResolutionResult()
+
+
+def _trace_intent(decision) -> dict:
+    needs = []
+    if decision.needs_market_data or decision.needs_financial_data:
+        needs.append("行情/财务")
+    if decision.needs_sentiment:
+        needs.append("舆情")
+    if decision.needs_web_search:
+        needs.append("联网搜索")
+    if decision.needs_advisor:
+        needs.append("投资参考")
+    return _trace_event(
+        "intent",
+        "识别意图",
+        [
+            f"问题类型: {decision.topic_type}",
+            f"置信度: {decision.confidence:.2f}",
+            f"数据需求: {', '.join(needs) if needs else '无需外部数据'}",
+        ],
+        {
+            "target_type": decision.target_type,
+            "targets": decision.targets,
+            "answer_mode": decision.answer_mode,
+            "topic_type": decision.topic_type,
+            "confidence": decision.confidence,
+            "needs": needs,
+            "stock_mentions": decision.stock_mentions,
+            "stock_codes": decision.stock_codes,
+        },
+    )
+
+
+def _trace_entity_resolution(resolution) -> dict:
+    entities = [
+        {"code": item.code, "name": item.name, "confidence": item.confidence, "source": item.source}
+        for item in resolution.entities
+    ]
+    candidates = [
+        {
+            "code": item.code,
+            "name": item.name,
+            "market": item.market,
+            "confidence": item.confidence,
+            "source": item.source,
+        }
+        for item in resolution.candidates
+    ]
+    labels = [f"{item['name']}({item['code']}) 置信度 {item['confidence']:.2f}" for item in entities]
+    if not labels and candidates:
+        labels = [f"候选: {item['name']}({item['code']}) 置信度 {item['confidence']:.2f}" for item in candidates[:5]]
+    return _trace_event(
+        "entity_resolution",
+        "股票解析",
+        labels or ["未识别到明确股票标的"],
+        {
+            "entities": entities,
+            "candidates": candidates,
+            "needs_clarification": resolution.needs_clarification,
+            "gaps": resolution.gaps,
+        },
+    )
+
+
+def _trace_tool_plan(plan) -> dict:
+    tools = [step.tool for step in plan.steps]
+    items = [f"{step.tool}: {step.reason}" for step in plan.steps]
+    if plan.gaps:
+        items.extend(f"缺口: {gap}" for gap in plan.gaps)
+    return _trace_event(
+        "tool_plan",
+        "工具计划",
+        items or ["无需调用外部工具"],
+        {
+            "tools": tools,
+            "steps": [step.model_dump() for step in plan.steps],
+            "gaps": plan.gaps,
+        },
+    )
+
+
+def _trace_tool_results(tool_results: list[ToolExecutionResult]) -> dict:
+    ok_tools = [item.tool for item in tool_results if item.status == "ok" and not _looks_like_tool_gap(item.output)]
+    gap_tools = [item.tool for item in tool_results if item.status != "ok" or _looks_like_tool_gap(item.output)]
+    items = []
+    if ok_tools:
+        items.append(f"成功: {', '.join(ok_tools)}")
+    if gap_tools:
+        items.append(f"存在缺口: {', '.join(gap_tools)}")
+    return _trace_event(
+        "tool_results",
+        "工具结果",
+        items or ["工具未返回可用结果"],
+        {"ok_tools": ok_tools, "gap_tools": gap_tools},
+    )
+
+
+def _looks_like_tool_gap(text: str) -> bool:
+    return any(keyword in (text or "") for keyword in ["错误", "异常", "未配置", "未返回", "查询失败", "未找到", "失败"])
+
+
+def _trace_gap_search(gaps: list[str]) -> dict:
+    return _trace_event(
+        "gap_search",
+        "缺口补查",
+        [f"使用 Tavily 补查: {gap}" for gap in gaps[:5]],
+        {"gaps": gaps[:5], "tool": "tavily_search"},
+    )
 
 
 def _latest_tavily_search_query(query: str) -> str:

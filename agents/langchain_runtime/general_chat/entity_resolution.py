@@ -8,15 +8,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from .entities import KNOWN_A_SHARE_NAMES, StockEntity, extract_stock_codes, resolve_stock_entities
-
-
-class CandidateStock(BaseModel):
-    code: str
-    name: str
-    market: str = ""
-    confidence: float = Field(default=0.0, ge=0.0, le=1.0)
-    source: str = "unknown"
+from .entities import StockEntity, extract_stock_codes
+from .stock_resolver import CandidateStock, candidate_for_code, lookup_stock_candidates
 
 
 class StockResolutionResult(BaseModel):
@@ -28,15 +21,6 @@ class StockResolutionResult(BaseModel):
 
 
 CandidateLookup = Callable[[str], list[CandidateStock]]
-
-LOCAL_CANDIDATES: dict[str, list[CandidateStock]] = {
-    "长电": [
-        CandidateStock(code="600584", name="长电科技", market="SH", confidence=0.92, source="local_seed")
-    ],
-    "长电科技": [
-        CandidateStock(code="600584", name="长电科技", market="SH", confidence=0.98, source="local_seed")
-    ],
-}
 
 
 def resolve_stock_candidates(
@@ -51,7 +35,7 @@ def resolve_stock_candidates(
     mentions = _dedupe([*getattr(decision, "stock_mentions", []), *extract_probable_stock_mentions(message)])
 
     if codes:
-        return StockResolutionResult(entities=resolve_stock_entities(codes, []), candidates=[])
+        return StockResolutionResult(entities=_entities_for_codes(codes), candidates=[])
 
     if not mentions:
         return StockResolutionResult()
@@ -97,29 +81,6 @@ def resolve_stock_candidates(
     )
 
 
-def lookup_stock_candidates(mention: str) -> list[CandidateStock]:
-    """Return possible A-share candidates from local seeds first, then MX data text."""
-    normalized = (mention or "").strip()
-    if not normalized:
-        return []
-
-    local = LOCAL_CANDIDATES.get(normalized)
-    if local:
-        return local
-
-    known_code = KNOWN_A_SHARE_NAMES.get(normalized)
-    if known_code:
-        return [CandidateStock(code=known_code, name=normalized, confidence=0.96, source="known_name")]
-
-    try:
-        from agents.langchain_runtime.tools.mx_data import mx_data_query
-
-        raw = mx_data_query(f"{normalized} A股 股票代码 公司简称")
-    except Exception:
-        return []
-    return _parse_candidates_from_text(raw)
-
-
 def extract_probable_stock_mentions(text: str) -> list[str]:
     """Extract likely stock names from short Chinese stock questions."""
     text = (text or "").strip()
@@ -140,26 +101,6 @@ def extract_probable_stock_mentions(text: str) -> list[str]:
     return _dedupe(mentions)
 
 
-def _parse_candidates_from_text(text: str) -> list[CandidateStock]:
-    candidates: list[CandidateStock] = []
-    if not text or any(keyword in text for keyword in ["错误", "异常", "未配置", "未返回", "查询失败"]):
-        return candidates
-
-    pair_patterns = [
-        r"([\u4e00-\u9fa5A-Za-z]{2,20})[（(]((?:00|30|60|68)\d{4})(?:\.(?:SH|SZ))?[）)]",
-        r"((?:00|30|60|68)\d{4})(?:\.(SH|SZ))?.{0,16}?([\u4e00-\u9fa5A-Za-z]{2,20})",
-    ]
-    for pattern in pair_patterns:
-        for match in re.finditer(pattern, text):
-            if len(match.groups()) == 2:
-                name, code = match.group(1), match.group(2)
-                market = ""
-            else:
-                code, market, name = match.group(1), match.group(2) or "", match.group(3)
-            candidates.append(CandidateStock(code=code, name=name, market=market, confidence=0.72, source="mx_data"))
-    return _dedupe_candidates(candidates)
-
-
 def _build_clarification(mentions: list[str], candidates: list[CandidateStock]) -> str:
     lines = [f"我识别到 {', '.join(mentions)}，但存在多个可能的股票，请选择要分析的股票："]
     for idx, candidate in enumerate(candidates[:5], start=1):
@@ -177,6 +118,29 @@ def _clean_mention(value: str) -> str:
     if len(value) < 2:
         return ""
     return value[:12]
+
+
+def _entities_for_codes(codes: list[str]) -> list[StockEntity]:
+    entities: list[StockEntity] = []
+    seen = set()
+    for code in codes:
+        normalized = (code or "").strip()
+        if not normalized or normalized in seen:
+            continue
+        seen.add(normalized)
+        candidate = candidate_for_code(normalized)
+        if candidate:
+            entities.append(
+                StockEntity(
+                    code=candidate.code,
+                    name=candidate.name,
+                    confidence=candidate.confidence,
+                    source=candidate.source,
+                )
+            )
+        else:
+            entities.append(StockEntity(code=normalized, name="", confidence=1.0, source="code"))
+    return entities
 
 
 def _dedupe(values: list[str]) -> list[str]:
