@@ -14,8 +14,11 @@ from agents.text_truncation import truncate_at_natural_boundary
 
 from .advisor import run_advisor
 from .context import compact_history
+from .core.runtime import AgentRuntime
+from .core.state import UserRequest
 from .data_analysis import run_data_analysis
 from .event_adapter import final_text_from_result, stream_to_events
+from .general_chat.adapter import GeneralChatAdapter
 from .llm_factory import create_chat_model, resolve_llm_settings
 from .middleware import handle_tool_errors
 from .observability import llm_done_event, llm_error_event, llm_start_event, start_timer
@@ -131,7 +134,21 @@ def coordinator_general_chat_stream(
 ) -> Iterator[dict]:
     """通用金融聊天：不进入股票 Agent 路由。"""
     yield {"type": "thinking", "content": "正在准备通用金融回答...\n"}
-    if (os.getenv("GENERAL_CHAT_PIPELINE") or "v2").strip().lower() != "v1":
+    pipeline_mode = (os.getenv("GENERAL_CHAT_PIPELINE") or "v2").strip().lower()
+    if pipeline_mode == "core":
+        adapter = GeneralChatAdapter(history=history or [], selected_tools=selected_tools or [])
+        runtime = AgentRuntime(adapter)
+        yield from runtime.stream(
+            UserRequest(
+                message=user_message,
+                agent_type="general_chat",
+                selected_tools=selected_tools or [],
+            )
+        )
+        yield {"type": "done"}
+        return
+
+    if pipeline_mode != "v1":
         from agents.langchain_runtime.general_chat.pipeline import general_chat_stream
 
         yield from general_chat_stream(
