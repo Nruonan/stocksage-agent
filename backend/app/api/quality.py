@@ -2,14 +2,16 @@
 数据质量 API。
 """
 
+import asyncio
+
 from fastapi import APIRouter, Query
 
 from app.services import quality_service
 from app.services.quality_record_service import (
-    get_quality_summary,
-    get_stock_quality_trend,
-    list_quality_alerts,
-    list_quality_issues,
+    get_quality_summary_async,
+    get_stock_quality_trend_async,
+    list_quality_alerts_async,
+    list_quality_issues_async,
 )
 from app.utils.response import error_response, success_response
 
@@ -22,7 +24,8 @@ async def get_stock_quality(code: str):
     clean = (code or "").strip().upper()
     if len(clean) < 4:
         return error_response(code=400, message="请输入有效的股票代码")
-    return success_response(data=quality_service.get_stock_quality_snapshot(clean))
+    snapshot = await asyncio.to_thread(quality_service.get_stock_quality_snapshot, clean)
+    return success_response(data=snapshot)
 
 
 @router.get("/issues")
@@ -36,7 +39,7 @@ async def get_quality_issues(
     limit: int = Query(default=50, ge=1, le=200, description="最大返回条数"),
 ):
     """获取近期数据质量问题列表。"""
-    result = list_quality_issues(
+    result = await list_quality_issues_async(
         stock_code=stock_code,
         data_type=data_type,
         source=source,
@@ -65,7 +68,7 @@ async def get_quality_trends(
     clean = (code or "").strip().upper()
     if len(clean) < 4:
         return error_response(code=400, message="请输入有效的股票代码")
-    result = get_stock_quality_trend(clean, days=days)
+    result = await get_stock_quality_trend_async(clean, days=days)
     if not result.get("success"):
         return error_response(code=500, message=result.get("error") or "查询质量趋势失败")
     return success_response(data=result)
@@ -76,7 +79,7 @@ async def get_quality_summary_api(
     days: int = Query(default=1, ge=1, le=365, description="查询最近 N 天"),
 ):
     """获取全局数据质量摘要。"""
-    result = get_quality_summary(days=days)
+    result = await get_quality_summary_async(days=days)
     if not result.get("success"):
         return error_response(code=500, message=result.get("error") or "查询质量摘要失败")
     return success_response(data=result)
@@ -90,7 +93,7 @@ async def get_quality_alerts(
 ):
     """获取派生式数据质量告警。"""
     codes = [item.strip().upper() for item in (stock_codes or "").split(",") if item.strip()]
-    result = list_quality_alerts(stock_codes=codes or None, days=days, limit=limit)
+    result = await list_quality_alerts_async(stock_codes=codes or None, days=days, limit=limit)
     if not result.get("success"):
         return error_response(code=500, message=result.get("error") or "查询质量告警失败")
     return success_response(

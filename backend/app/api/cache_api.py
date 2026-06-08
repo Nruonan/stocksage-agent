@@ -2,6 +2,8 @@
 股票文件缓存 API — grep搜索、缓存管理、数据统计
 """
 
+import asyncio
+
 from fastapi import APIRouter, Query
 from app.services.stock_file_cache import get_stock_file_cache
 from app.services.quality_service import assess_cache_entry
@@ -36,6 +38,10 @@ async def grep_search(
 @router.get("/stock/{stock_code}")
 async def get_stock_cache_info(stock_code: str):
     """查询某股票的缓存状态"""
+    return await asyncio.to_thread(_get_stock_cache_info_sync, stock_code)
+
+
+def _get_stock_cache_info_sync(stock_code: str):
     fc = get_stock_file_cache()
     data_types = fc.get_stock_data_types(stock_code)
     quality = []

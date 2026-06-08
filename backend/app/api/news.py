@@ -4,6 +4,8 @@
 提供金融资讯搜索、个股舆情分析、热门资讯查询接口。
 """
 
+import asyncio
+
 from fastapi import APIRouter, Query
 from app.services import news_service
 from app.utils.mx_http import mx_result_to_http
@@ -23,7 +25,7 @@ async def search_news(
     if not query or not query.strip():
         return error_response(code=400, message="请输入搜索内容")
 
-    result = news_service.search_news(query.strip())
+    result = await asyncio.to_thread(news_service.search_news, query.strip())
     return mx_result_to_http(result)
 
 
@@ -38,7 +40,7 @@ async def get_stock_sentiment(code: str):
     if not code or len(code) < 4:
         return error_response(code=400, message="请输入有效的股票代码")
 
-    result = news_service.analyze_sentiment(code)
+    result = await asyncio.to_thread(news_service.analyze_sentiment, code)
     return mx_result_to_http(result)
 
 
@@ -48,5 +50,5 @@ async def get_hot_news():
 
     返回今日A股市场热点动态、北向资金流向等资讯摘要。
     """
-    result = news_service.search_market_news()
+    result = await asyncio.to_thread(news_service.search_market_news)
     return mx_result_to_http(result)

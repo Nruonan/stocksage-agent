@@ -4,7 +4,6 @@
 
 import asyncio
 import logging
-import threading
 from datetime import date
 from typing import Optional
 
@@ -50,24 +49,8 @@ def run_async_history_call(coro):
     if current_loop is None:
         return asyncio.run(coro)
 
-    box = {}
-
-    def _runner():
-        new_loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(new_loop)
-        try:
-            box["value"] = new_loop.run_until_complete(coro)
-        except Exception as exc:
-            box["error"] = exc
-        finally:
-            new_loop.close()
-
-    thread = threading.Thread(target=_runner)
-    thread.start()
-    thread.join()
-    if "error" in box:
-        raise box["error"]
-    return box.get("value")
+    coro.close()
+    raise RuntimeError("未注册历史记录事件循环，不能从异步上下文同步等待数据库操作")
 
 
 async def save_analysis(

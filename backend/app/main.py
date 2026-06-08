@@ -42,6 +42,7 @@ from app.config import settings
 from app.utils.response import success_response, error_response
 from app.models.database import init_db, close_db
 from app.services.history_service import set_history_event_loop
+from app.services.quality_record_service import set_quality_record_event_loop
 from app.models.report import AnalysisReport  # noqa: F401 — 确保数据库初始化时创建表
 from app.models.history_models import AnalysisHistory  # noqa: F401 — 确保历史记录表创建
 from app.models.preference import UserPreference  # noqa: F401 — 确保偏好表创建
@@ -56,7 +57,9 @@ from app.models.quality import QualityCheckResult  # noqa: F401 — 确保质量
 async def lifespan(app: FastAPI):
     """应用生命周期管理"""
     # 启动时执行
-    set_history_event_loop(asyncio.get_running_loop())
+    loop = asyncio.get_running_loop()
+    set_history_event_loop(loop)
+    set_quality_record_event_loop(loop)
     print("[后端] 智能股票分析助手启动中...")
     warnings = settings.validate()
     if warnings:
@@ -93,6 +96,7 @@ async def lifespan(app: FastAPI):
     yield
     # 关闭时执行
     set_history_event_loop(None)
+    set_quality_record_event_loop(None)
     await close_db()
     print("[后端] 服务关闭")
 

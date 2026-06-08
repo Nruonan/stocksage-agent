@@ -4,6 +4,8 @@
 提供自选股查询、添加、删除接口。
 """
 
+import asyncio
+
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
@@ -31,7 +33,7 @@ async def get_watchlist(current_user: User = Depends(get_current_user)):
 
     返回当前账户下的所有自选股及其行情数据。
     """
-    result = watchlist_service.get_watchlist()
+    result = await asyncio.to_thread(watchlist_service.get_watchlist)
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "查询自选股失败"))
 
@@ -55,7 +57,7 @@ async def add_watchlist(body: WatchlistAddRequest, current_user: User = Depends(
     if not body.stock or not body.stock.strip():
         return error_response(code=400, message="请输入股票名称或代码")
 
-    result = watchlist_service.add_to_watchlist(body.stock.strip())
+    result = await asyncio.to_thread(watchlist_service.add_to_watchlist, body.stock.strip())
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "添加自选股失败"))
 
@@ -73,7 +75,7 @@ async def delete_watchlist(stock: str, current_user: User = Depends(get_current_
     if not stock or not stock.strip():
         return error_response(code=400, message="请输入股票名称或代码")
 
-    result = watchlist_service.delete_from_watchlist(stock.strip())
+    result = await asyncio.to_thread(watchlist_service.delete_from_watchlist, stock.strip())
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "删除自选股失败"))
 

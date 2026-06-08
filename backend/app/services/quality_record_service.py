@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import threading
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from typing import Any
@@ -18,6 +17,21 @@ from app.models.quality import QualityCheckResult
 
 
 logger = logging.getLogger(__name__)
+_quality_record_event_loop: asyncio.AbstractEventLoop | None = None
+
+
+def set_quality_record_event_loop(loop: asyncio.AbstractEventLoop | None) -> None:
+    """注册后端主事件循环，供同步服务安全调度异步质量记录写库。"""
+    global _quality_record_event_loop
+    _quality_record_event_loop = loop
+
+
+def _get_quality_record_event_loop() -> asyncio.AbstractEventLoop | None:
+    if _quality_record_event_loop is None:
+        return None
+    if _quality_record_event_loop.is_closed() or not _quality_record_event_loop.is_running():
+        return None
+    return _quality_record_event_loop
 
 
 def _enabled() -> bool:
@@ -55,29 +69,24 @@ def _normalize_record(record: QualityCheckResult) -> dict:
 
 
 def _run_async(coro):
+    target_loop = _get_quality_record_event_loop()
     try:
-        loop = asyncio.get_running_loop()
+        current_loop = asyncio.get_running_loop()
     except RuntimeError:
+        current_loop = None
+
+    if target_loop is not None:
+        if current_loop is target_loop:
+            coro.close()
+            raise RuntimeError("不能在后端主事件循环中同步等待质量记录写库")
+        future = asyncio.run_coroutine_threadsafe(coro, target_loop)
+        return future.result()
+
+    if current_loop is None:
         return asyncio.run(coro)
 
-    box: dict[str, Any] = {}
-
-    def _runner() -> None:
-        new_loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(new_loop)
-        try:
-            box["value"] = new_loop.run_until_complete(coro)
-        except Exception as exc:
-            box["error"] = exc
-        finally:
-            new_loop.close()
-
-    thread = threading.Thread(target=_runner)
-    thread.start()
-    thread.join()
-    if "error" in box:
-        raise box["error"]
-    return box.get("value")
+    coro.close()
+    raise RuntimeError("未注册质量记录事件循环，不能从异步上下文同步等待数据库操作")
 
 
 async def record_quality_check(

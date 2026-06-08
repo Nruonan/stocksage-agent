@@ -4,6 +4,8 @@
 提供条件选股、可用选股条件查询接口。
 """
 
+import asyncio
+
 from fastapi import APIRouter, Query
 from app.services import screener_service
 from app.utils.mx_http import mx_result_to_http
@@ -41,5 +43,5 @@ async def screen_stocks(
     if not query or not query.strip():
         return error_response(code=400, message="请输入选股条件")
 
-    result = screener_service.screen_stocks(query.strip())
+    result = await asyncio.to_thread(screener_service.screen_stocks, query.strip())
     return mx_result_to_http(result)

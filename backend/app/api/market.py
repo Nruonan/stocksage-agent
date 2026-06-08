@@ -4,6 +4,8 @@
 提供个股行情、指数行情、板块行情查询接口。
 """
 
+import asyncio
+
 from fastapi import APIRouter, Query
 from app.services import market_service
 from app.utils.mx_http import mx_result_to_http
@@ -21,7 +23,7 @@ async def get_stock_quote(code: str):
     if not code or len(code) < 4:
         return error_response(code=400, message="请输入有效的股票代码")
 
-    result = market_service.get_stock_quote(code)
+    result = await asyncio.to_thread(market_service.get_stock_quote, code)
     return mx_result_to_http(result)
 
 
@@ -31,7 +33,7 @@ async def get_index_quote(name: str = Query(default="沪深300", description="�
 
     - **name**: 指数名称，如 沪深300、上证指数、创业板指
     """
-    result = market_service.get_index_quote(name)
+    result = await asyncio.to_thread(market_service.get_index_quote, name)
     return mx_result_to_http(result)
 
 
@@ -44,5 +46,5 @@ async def get_sector_quote(name: str):
     if not name:
         return error_response(code=400, message="请输入板块名称")
 
-    result = market_service.get_sector_quote(name)
+    result = await asyncio.to_thread(market_service.get_sector_quote, name)
     return mx_result_to_http(result)

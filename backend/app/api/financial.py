@@ -4,6 +4,8 @@
 提供财务指标、公司概况、股东信息查询接口。
 """
 
+import asyncio
+
 from fastapi import APIRouter, Query
 from app.services import market_service
 from app.utils.mx_http import mx_result_to_http
@@ -25,7 +27,7 @@ async def get_financial_indicators(
     if not code or len(code) < 4:
         return error_response(code=400, message="请输入有效的股票代码")
 
-    result = market_service.get_stock_financial(code, indicators)
+    result = await asyncio.to_thread(market_service.get_stock_financial, code, indicators)
     return mx_result_to_http(result)
 
 
@@ -38,7 +40,7 @@ async def get_company_profile(code: str):
     if not code or len(code) < 4:
         return error_response(code=400, message="请输入有效的股票代码")
 
-    result = market_service.get_stock_profile(code)
+    result = await asyncio.to_thread(market_service.get_stock_profile, code)
     return mx_result_to_http(result)
 
 
@@ -51,5 +53,5 @@ async def get_top_holders(code: str):
     if not code or len(code) < 4:
         return error_response(code=400, message="请输入有效的股票代码")
 
-    result = market_service.get_stock_holders(code)
+    result = await asyncio.to_thread(market_service.get_stock_holders, code)
     return mx_result_to_http(result)

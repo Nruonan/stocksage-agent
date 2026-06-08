@@ -71,7 +71,7 @@ async def evaluate_stock(body: BuffettEvaluateRequest):
     if body.include_market:
         try:
             from app.services import market_service
-            market_result = market_service.get_stock_quote(body.stock_code.strip())
+            market_result = await asyncio.to_thread(market_service.get_stock_quote, body.stock_code.strip())
             if market_result.get("success"):
                 data_context["market"] = market_result
         except Exception as e:
@@ -80,7 +80,7 @@ async def evaluate_stock(body: BuffettEvaluateRequest):
     if body.include_financial:
         try:
             from app.services import market_service
-            financial_result = market_service.get_stock_financial(body.stock_code.strip())
+            financial_result = await asyncio.to_thread(market_service.get_stock_financial, body.stock_code.strip())
             if financial_result.get("success"):
                 data_context["financial"] = financial_result
         except Exception as e:
