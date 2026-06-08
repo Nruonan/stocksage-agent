@@ -26,6 +26,11 @@ class ToolDescriptor:
     langchain_tool: object
     query_func: Callable[[str], str]
     requires_env: tuple[str, ...] = ()
+    not_for: str = ""
+    required_inputs: tuple[str, ...] = ()
+    examples: tuple[str, ...] = ()
+    fallback_tools: tuple[str, ...] = ()
+    risk_notes: str = ""
 
     def is_available(self) -> bool:
         return not self.missing_requirements()
@@ -35,11 +40,21 @@ class ToolDescriptor:
 
     def context_line(self) -> str:
         requirements = "可用" if self.is_available() else f"缺少 {', '.join(self.missing_requirements())}"
-        return (
+        parts = [
             f"- {self.name}: {self.category}; capability={','.join(self.capabilities)}; "
             f"freshness={self.freshness}; status={requirements}; best_for={self.best_for}; "
-            f"fallback={self.fallback}"
-        )
+            f"fallback={self.fallback}",
+        ]
+        if self.not_for:
+            parts.append(f"not_for={self.not_for}")
+        if self.required_inputs:
+            parts.append(f"required_inputs={','.join(self.required_inputs)}")
+        if self.examples:
+            parts.append(f"examples={' | '.join(self.examples)}")
+        parts.append(f"fallback_tools={','.join(self.fallback_tools) if self.fallback_tools else 'none'}")
+        if self.risk_notes:
+            parts.append(f"risk_notes={self.risk_notes}")
+        return "; ".join(parts)
 
 
 _REGISTRY: dict[str, ToolDescriptor] = {
@@ -52,6 +67,10 @@ _REGISTRY: dict[str, ToolDescriptor] = {
         fallback="没有外部依赖，失败时说明无法确认当前时间",
         langchain_tool=current_time_tool,
         query_func=current_time_query,
+        not_for="不用于回答不依赖当前日期或时区的通用知识问题",
+        required_inputs=(),
+        examples=("今天 A 股市场怎么样", "现在北京时间"),
+        risk_notes="依赖本机时区配置",
     ),
     "tavily_search": ToolDescriptor(
         name="tavily_search",
@@ -63,6 +82,11 @@ _REGISTRY: dict[str, ToolDescriptor] = {
         langchain_tool=tavily_search_tool,
         query_func=tavily_search_query,
         requires_env=("TAVILY_API_KEY",),
+        not_for="不用于已有结构化行情数据即可回答的纯个股行情、财务或估值问题",
+        required_inputs=("query",),
+        examples=("美联储最新政策影响", "海外 AI 芯片限制 最新消息", "不要用于 300750 当前 PE 和 ROE"),
+        fallback_tools=("mx_search",),
+        risk_notes="依赖 TAVILY_API_KEY；网页结果可能滞后或缺少发布时间",
     ),
     "mx_search": ToolDescriptor(
         name="mx_search",
@@ -74,6 +98,10 @@ _REGISTRY: dict[str, ToolDescriptor] = {
         langchain_tool=mx_search_tool,
         query_func=mx_search_query,
         requires_env=("MX_APIKEY",),
+        not_for="不用于获取结构化行情、估值、财务表格或普通知识解释",
+        required_inputs=("query",),
+        examples=("300750 最新 利空 公告 研报", "半导体板块 最新 资讯", "不要用于 什么是分散投资"),
+        risk_notes="依赖 MX_APIKEY；受妙想 Skills 额度和资讯源返回质量影响",
     ),
     "mx_data": ToolDescriptor(
         name="mx_data",
@@ -85,6 +113,10 @@ _REGISTRY: dict[str, ToolDescriptor] = {
         langchain_tool=mx_data_tool,
         query_func=mx_data_query,
         requires_env=("MX_APIKEY",),
+        not_for="通用聊天主链路优先使用 structured_market_data，不直接扩大 mx_data 触发面",
+        required_inputs=("query",),
+        examples=("600519 最新财务指标", "沪深300 指数估值"),
+        risk_notes="依赖 MX_APIKEY；返回结构随上游数据变化",
     ),
     "structured_market_data": ToolDescriptor(
         name="structured_market_data",
@@ -96,6 +128,10 @@ _REGISTRY: dict[str, ToolDescriptor] = {
         langchain_tool=structured_market_data_tool,
         query_func=structured_market_data_query,
         requires_env=("MX_APIKEY",),
+        not_for="用于无法确认目标类型或目标名称的问题",
+        required_inputs=("target_type", "target"),
+        examples=("300750 当前 PE 和 ROE", "target_type=sector; target=半导体", "target_type=market; target=A股市场"),
+        risk_notes="依赖 MX_APIKEY；部分字段可能来自缓存或额度降级结果",
     ),
     "buffett": ToolDescriptor(
         name="buffett",
@@ -106,6 +142,10 @@ _REGISTRY: dict[str, ToolDescriptor] = {
         fallback="股票代码缺失时先澄清；评估失败时返回错误和信息缺口，不编造结论",
         langchain_tool=buffett_tool,
         query_func=buffett_query,
+        not_for="不用于短线交易、技术择时、未显式启用 buffett 的普通投资建议",
+        required_inputs=("stock_code",),
+        examples=("用巴菲特工具分析 600519", "按巴菲特框架看 300750"),
+        risk_notes="必须由用户显式启用；输出为价值投资框架下的模型推理",
     ),
 }
 

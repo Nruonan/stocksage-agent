@@ -114,6 +114,8 @@ class AgentRuntime:
                 "ok_tools": [result.tool for result in state.execution.tool_results if result.status == "ok"],
                 "gap_tools": [result.tool for result in state.execution.tool_results if result.status != "ok"],
                 "results": [result.model_dump() for result in state.execution.tool_results],
+                "summary": _tool_execution_summary(state),
+                "tool_events": _tool_execution_events(state),
             },
         )
 
@@ -196,3 +198,46 @@ class AgentRuntime:
             "",
             {"operation": "agent.core", "answer_length": len(state.synthesis.final_answer)},
         )
+
+
+def _tool_execution_summary(state: AgentState) -> dict[str, int]:
+    results = state.execution.tool_results
+    return {
+        "total_tools": len(results),
+        "ok_tools": sum(1 for result in results if result.status == "ok"),
+        "error_tools": sum(1 for result in results if result.status == "error"),
+        "skipped_tools": sum(1 for result in results if result.status == "skipped"),
+        "fallback_tools": sum(1 for result in results if result.metadata.get("fallback_from")),
+        "retry_count": sum(int(result.metadata.get("retry_count") or 0) for result in results),
+        "duration_ms": state.execution.duration_ms,
+    }
+
+
+def _tool_execution_events(state: AgentState) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+    for result in state.execution.tool_results:
+        base = {
+            "step_id": result.step_id,
+            "tool": result.tool,
+            "status": result.status,
+            "duration_ms": result.duration_ms,
+        }
+        events.append({"name": "tool_call_started", **base})
+        retry_count = int(result.metadata.get("retry_count") or 0)
+        for attempt in range(retry_count):
+            events.append({"name": "tool_call_retried", **base, "attempt": attempt + 1})
+        if result.metadata.get("fallback_from"):
+            events.append(
+                {
+                    "name": "tool_call_fallback",
+                    **base,
+                    "fallback_from": result.metadata.get("fallback_from"),
+                    "fallback_from_tool": result.metadata.get("fallback_from_tool"),
+                    "fallback_reason": result.metadata.get("fallback_reason", ""),
+                }
+            )
+        if result.status == "ok":
+            events.append({"name": "tool_call_completed", **base})
+        else:
+            events.append({"name": "tool_call_failed", **base, "error": result.error})
+    return events

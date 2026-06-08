@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from agents.langchain_runtime.core.state import AgentState, EvidenceItem, ToolExecutionResult
+from agents.langchain_runtime.core.tool_result import ToolResult
 from agents.text_truncation import truncate_at_natural_boundary
 
 
@@ -56,6 +57,10 @@ def format_evidence_context(items: list[EvidenceItem], gaps: list[str] | None = 
 
 
 def _item_from_tool_result(result: ToolExecutionResult) -> EvidenceItem:
+    tool_result = _tool_result_from_metadata(result)
+    if tool_result is not None:
+        return _item_from_normalized_tool_result(result, tool_result)
+
     text = _tool_result_text(result)
     if not text:
         text = "未返回结果"
@@ -77,9 +82,36 @@ def _item_from_tool_result(result: ToolExecutionResult) -> EvidenceItem:
         raw_excerpt=truncate_at_natural_boundary(text, _excerpt_limit(result.tool), "\n..."),
         confidence=confidence,
         gaps=gaps,
-        metadata={"step_id": result.step_id, "status": result.status},
+        metadata={**result.metadata, "step_id": result.step_id, "status": result.status},
         **_quality_for_tool(result.tool),
     )
+
+
+def _item_from_normalized_tool_result(result: ToolExecutionResult, tool_result: ToolResult) -> EvidenceItem:
+    confidence = 0.75 if tool_result.success else 0.35
+    metadata = {
+        **tool_result.metadata,
+        **result.metadata,
+        "step_id": result.step_id,
+        "status": result.status,
+    }
+    return EvidenceItem(
+        source=result.tool,
+        category="tool_result",
+        summary=truncate_at_natural_boundary(tool_result.summary, 220, "..."),
+        raw_excerpt=truncate_at_natural_boundary(tool_result.raw_text, _excerpt_limit(result.tool), "\n..."),
+        confidence=confidence,
+        gaps=_dedupe(tool_result.gaps),
+        metadata=metadata,
+        **_quality_for_tool(result.tool),
+    )
+
+
+def _tool_result_from_metadata(result: ToolExecutionResult) -> ToolResult | None:
+    raw = result.metadata.get("tool_result")
+    if not isinstance(raw, dict):
+        return None
+    return ToolResult.model_validate(raw)
 
 
 def _tool_result_text(result: ToolExecutionResult) -> str:
