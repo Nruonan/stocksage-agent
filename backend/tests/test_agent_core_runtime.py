@@ -1,5 +1,6 @@
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -371,6 +372,76 @@ def test_build_tool_batches_rejects_duplicate_step_ids():
         build_tool_batches(steps)
 
 
+def test_tool_registry_context_includes_selection_contract_fields():
+    from agents.langchain_runtime.tool_registry import all_tool_descriptors, tool_registry_context
+
+    descriptors = {descriptor.name: descriptor for descriptor in all_tool_descriptors()}
+    structured = descriptors["structured_market_data"]
+    context = tool_registry_context()
+
+    assert structured.required_inputs == ("target_type", "target")
+    assert "用于无法确认目标类型或目标名称的问题" in structured.not_for
+    assert "structured_market_data" in context
+    assert "required_inputs=target_type,target" in context
+    assert "not_for=用于无法确认目标类型或目标名称的问题" in context
+    assert "examples=300750 当前 PE 和 ROE" in context
+    assert "fallback_tools=none" in context
+    assert "risk_notes=依赖 MX_APIKEY" in context
+
+
+def test_tool_input_validation_normalizes_structured_stock_query():
+    from agents.langchain_runtime.core.tool_params import validate_tool_input
+
+    result = validate_tool_input("structured_market_data", "300750 当前 PE 和 ROE")
+
+    assert result.error == ""
+    assert result.input == "target_type=single_stock; target=300750; question=300750 当前 PE 和 ROE"
+    assert result.metadata["validated_params"] == {
+        "target_type": "single_stock",
+        "target": "300750",
+        "question": "300750 当前 PE 和 ROE",
+        "fields": [],
+    }
+
+
+def test_tool_result_normalizer_wraps_plain_text_success():
+    from agents.langchain_runtime.core.tool_result import normalize_tool_result
+
+    result = normalize_tool_result(
+        tool="structured_market_data",
+        status="ok",
+        input_text="target_type=single_stock; target=300750",
+        output="## 结构化个股数据\n股票代码: 300750\n最新价: 100",
+        error="",
+        metadata={"duration_ms": 12},
+    )
+
+    assert result.success is True
+    assert result.status == "ok"
+    assert result.summary == "结构化个股数据"
+    assert result.raw_text.startswith("## 结构化个股数据")
+    assert result.gaps == []
+    assert result.metadata["duration_ms"] == 12
+
+
+def test_tool_result_normalizer_extracts_gap_from_error_text():
+    from agents.langchain_runtime.core.tool_result import normalize_tool_result
+
+    result = normalize_tool_result(
+        tool="tavily_search",
+        status="ok",
+        input_text="海外政策",
+        output="错误：TAVILY_API_KEY 未配置，无法联网搜索。",
+        error="",
+        metadata={},
+    )
+
+    assert result.success is False
+    assert result.status == "error"
+    assert "TAVILY_API_KEY 未配置" in result.error
+    assert result.gaps == ["错误：TAVILY_API_KEY 未配置，无法联网搜索。"]
+
+
 def test_execute_plan_wraps_success_and_error_results():
     from agents.langchain_runtime.core.execution import execute_plan
     from agents.langchain_runtime.core.state import AgentState, ExecutionPlan, ToolStep, UserRequest
@@ -380,8 +451,13 @@ def test_execute_plan_wraps_success_and_error_results():
         plan=ExecutionPlan(
             steps=[
                 ToolStep(id="time", tool="current_time"),
-                ToolStep(id="data", tool="structured_market_data", depends_on=["time"]),
-                ToolStep(id="web", tool="tavily_search", depends_on=["time"]),
+                ToolStep(
+                    id="data",
+                    tool="structured_market_data",
+                    input="target_type=single_stock; target=300750",
+                    depends_on=["time"],
+                ),
+                ToolStep(id="web", tool="tavily_search", input="300750 最新消息", depends_on=["time"]),
             ]
         ),
     )
@@ -400,6 +476,216 @@ def test_execute_plan_wraps_success_and_error_results():
     assert results[1].output == "结构化行情数据"
     assert results[2].status == "error"
     assert "network failed" in results[2].error
+
+
+def test_execute_plan_records_step_metadata_on_results():
+    from agents.langchain_runtime.core.execution import execute_plan
+    from agents.langchain_runtime.core.state import AgentState, ExecutionPlan, ToolStep, UserRequest
+
+    state = AgentState(
+        request=UserRequest(message="查询 300750"),
+        plan=ExecutionPlan(
+            steps=[
+                ToolStep(
+                    id="data",
+                    tool="structured_market_data",
+                    input="target_type=single_stock; target=300750",
+                    reason="需要结构化行情和财务数据。",
+                    depends_on=["time"],
+                    required=True,
+                    timeout_seconds=17,
+                )
+            ]
+        ),
+    )
+
+    with pytest.raises(ValueError):
+        execute_plan(state, {"structured_market_data": lambda query: "结构化行情数据"})
+
+    state = AgentState(
+        request=UserRequest(message="查询 300750"),
+        plan=ExecutionPlan(
+            steps=[
+                ToolStep(
+                    id="data",
+                    tool="structured_market_data",
+                    input="target_type=single_stock; target=300750",
+                    reason="需要结构化行情和财务数据。",
+                    required=True,
+                    timeout_seconds=17,
+                )
+            ]
+        ),
+    )
+    results = execute_plan(state, {"structured_market_data": lambda query: "结构化行情数据"})
+
+    assert results[0].metadata["reason"] == "需要结构化行情和财务数据。"
+    assert results[0].metadata["depends_on"] == []
+    assert results[0].metadata["required"] is True
+    assert results[0].metadata["timeout_seconds"] == 17
+    assert results[0].metadata["retry_count"] == 0
+    assert results[0].metadata["validated_params"] == {
+        "target_type": "single_stock",
+        "target": "300750",
+        "question": "",
+        "fields": [],
+    }
+
+
+def test_execute_plan_skips_invalid_structured_tool_input_before_call():
+    from agents.langchain_runtime.core.execution import execute_plan
+    from agents.langchain_runtime.core.state import AgentState, ExecutionPlan, ToolStep, UserRequest
+
+    called = {"value": False}
+    state = AgentState(
+        request=UserRequest(message="查询宁德时代"),
+        plan=ExecutionPlan(
+            steps=[
+                ToolStep(
+                    id="data",
+                    tool="structured_market_data",
+                    input="target_type=single_stock; target=宁德时代",
+                )
+            ]
+        ),
+    )
+
+    def should_not_run(query):
+        called["value"] = True
+        return "不应该调用"
+
+    results = execute_plan(state, {"structured_market_data": should_not_run})
+
+    assert called["value"] is False
+    assert results[0].status == "skipped"
+    assert "6 位 A 股股票代码" in results[0].error
+    assert results[0].metadata["validation_error"] == results[0].error
+    assert any("6 位 A 股股票代码" in error for error in state.execution.errors)
+
+
+def test_execute_plan_retries_retryable_errors_and_records_metadata():
+    from agents.langchain_runtime.core.execution import execute_plan
+    from agents.langchain_runtime.core.state import AgentState, ExecutionPlan, ToolStep, UserRequest
+
+    attempts = {"count": 0}
+    state = AgentState(
+        request=UserRequest(message="搜索最新政策"),
+        plan=ExecutionPlan(steps=[ToolStep(id="web", tool="tavily_search", input="最新政策")]),
+    )
+
+    def flaky_search(query):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise RuntimeError("network failed")
+        return "联网搜索结果"
+
+    results = execute_plan(state, {"tavily_search": flaky_search})
+
+    assert attempts["count"] == 2
+    assert results[0].status == "ok"
+    assert results[0].output == "联网搜索结果"
+    assert results[0].metadata["retry_count"] == 1
+    assert results[0].metadata["last_error"] == "network failed"
+
+
+def test_execute_plan_retries_tool_error_text_results():
+    from agents.langchain_runtime.core.execution import execute_plan
+    from agents.langchain_runtime.core.state import AgentState, ExecutionPlan, ToolStep, UserRequest
+
+    attempts = {"count": 0}
+    state = AgentState(
+        request=UserRequest(message="搜索最新政策"),
+        plan=ExecutionPlan(steps=[ToolStep(id="web", tool="tavily_search", input="最新政策")]),
+    )
+
+    def soft_failing_search(query):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            return "Tavily 联网搜索异常: network failed"
+        return "## Tavily 联网搜索结果\n摘要: 正常结果"
+
+    results = execute_plan(state, {"tavily_search": soft_failing_search})
+
+    assert attempts["count"] == 2
+    assert results[0].status == "ok"
+    assert results[0].metadata["retry_count"] == 1
+    assert results[0].metadata["last_error"] == "Tavily 联网搜索异常: network failed"
+
+
+def test_execute_plan_times_out_step_and_records_metadata():
+    from agents.langchain_runtime.core.execution import execute_plan
+    from agents.langchain_runtime.core.state import AgentState, ExecutionPlan, ToolStep, UserRequest
+
+    state = AgentState(
+        request=UserRequest(message="慢查询"),
+        plan=ExecutionPlan(steps=[ToolStep(id="web", tool="tavily_search", input="慢查询", timeout_seconds=1)]),
+    )
+
+    def slow_search(query):
+        time.sleep(1.2)
+        return "超时后才返回"
+
+    results = execute_plan(state, {"tavily_search": slow_search})
+
+    assert results[0].status == "error"
+    assert "工具 tavily_search 调用超时" in results[0].error
+    assert results[0].metadata["timeout"] is True
+    assert results[0].metadata["retry_count"] == 0
+    assert any("调用超时" in error for error in state.execution.errors)
+
+
+def test_execute_plan_runs_limited_fallback_after_tavily_failure():
+    from agents.langchain_runtime.core.execution import execute_plan
+    from agents.langchain_runtime.core.state import AgentState, ExecutionPlan, ToolStep, UserRequest
+
+    calls = []
+    state = AgentState(
+        request=UserRequest(message="300750 最近有没有利空"),
+        plan=ExecutionPlan(steps=[ToolStep(id="web", tool="tavily_search", input="300750 最新 利空")]),
+    )
+
+    def failing_web(query):
+        calls.append(("tavily_search", query))
+        raise RuntimeError("network failed")
+
+    def fallback_search(query):
+        calls.append(("mx_search", query))
+        return "东方财富资讯结果"
+
+    results = execute_plan(state, {"tavily_search": failing_web, "mx_search": fallback_search})
+
+    assert [result.step_id for result in results] == ["web", "web__fallback_mx_search"]
+    assert [result.tool for result in results] == ["tavily_search", "mx_search"]
+    assert results[0].status == "error"
+    assert results[0].metadata["fallback_tools"] == ["mx_search"]
+    assert results[1].status == "ok"
+    assert results[1].metadata["fallback_from"] == "web"
+    assert results[1].metadata["fallback_from_tool"] == "tavily_search"
+    assert results[1].metadata["fallback_reason"] == "network failed"
+    assert calls == [("tavily_search", "300750 最新 利空"), ("tavily_search", "300750 最新 利空"), ("mx_search", "300750 最新 利空")]
+
+
+def test_execute_plan_does_not_run_fallback_when_registry_has_no_fallback(monkeypatch):
+    from agents.langchain_runtime import tool_registry
+    from agents.langchain_runtime.core.execution import execute_plan
+    from agents.langchain_runtime.core.state import AgentState, ExecutionPlan, ToolStep, UserRequest
+
+    descriptor = tool_registry._REGISTRY["tavily_search"]
+    monkeypatch.setitem(tool_registry._REGISTRY, "tavily_search", replace(descriptor, fallback_tools=()))
+    state = AgentState(
+        request=UserRequest(message="300750 资讯"),
+        plan=ExecutionPlan(steps=[ToolStep(id="web", tool="tavily_search", input="300750 资讯")]),
+    )
+
+    results = execute_plan(
+        state,
+        {
+            "tavily_search": lambda query: (_ for _ in ()).throw(RuntimeError("network failed")),
+            "mx_search": lambda query: "fallback ok",
+        },
+    )
+
+    assert [result.tool for result in results] == ["tavily_search"]
 
 
 def test_execute_plan_records_unsatisfied_dependency_errors():
@@ -549,6 +835,69 @@ def test_evidence_preserves_error_when_output_also_present():
     assert "真实失败" in "\n".join([items[0].raw_excerpt, *items[0].gaps, state.evidence.context_text])
 
 
+def test_evidence_preserves_tool_execution_metadata():
+    from agents.langchain_runtime.core.evidence import build_evidence
+    from agents.langchain_runtime.core.state import AgentState, ToolExecutionResult, UserRequest
+
+    state = AgentState(request=UserRequest(message="测试工具 metadata"))
+    state.execution.tool_results = [
+        ToolExecutionResult(
+            step_id="data",
+            tool="structured_market_data",
+            output="结构化行情数据",
+            metadata={
+                "reason": "需要结构化行情和财务数据。",
+                "timeout_seconds": 17,
+                "required": True,
+            },
+        )
+    ]
+
+    items = build_evidence(state)
+
+    assert items[0].metadata["step_id"] == "data"
+    assert items[0].metadata["status"] == "ok"
+    assert items[0].metadata["reason"] == "需要结构化行情和财务数据。"
+    assert items[0].metadata["timeout_seconds"] == 17
+    assert items[0].metadata["required"] is True
+
+
+def test_evidence_consumes_normalized_tool_result_metadata():
+    from agents.langchain_runtime.core.evidence import build_evidence
+    from agents.langchain_runtime.core.state import AgentState, ToolExecutionResult, UserRequest
+
+    state = AgentState(request=UserRequest(message="测试 ToolResult evidence"))
+    state.execution.tool_results = [
+        ToolExecutionResult(
+            step_id="web",
+            tool="tavily_search",
+            output="错误：TAVILY_API_KEY 未配置，无法联网搜索。",
+            metadata={
+                "tool_result": {
+                    "tool": "tavily_search",
+                    "success": False,
+                    "status": "error",
+                    "input": {"query": "海外政策"},
+                    "summary": "Tavily 联网搜索不可用",
+                    "data": {},
+                    "raw_text": "错误：TAVILY_API_KEY 未配置，无法联网搜索。",
+                    "error": "TAVILY_API_KEY 未配置",
+                    "gaps": ["TAVILY_API_KEY 未配置"],
+                    "metadata": {"retry_count": 0},
+                }
+            },
+        )
+    ]
+
+    items = build_evidence(state)
+
+    assert items[0].summary == "Tavily 联网搜索不可用"
+    assert items[0].confidence == 0.35
+    assert items[0].gaps == ["TAVILY_API_KEY 未配置"]
+    assert items[0].metadata["retry_count"] == 0
+    assert items[0].metadata["tool_result"]["status"] == "error"
+
+
 def test_evidence_gap_dedupe_and_empty_context():
     from agents.langchain_runtime.core.evidence import build_evidence, format_evidence_context
     from agents.langchain_runtime.core.state import AgentState, EvidenceItem, ToolExecutionResult, UserRequest
@@ -687,6 +1036,56 @@ def test_agent_runtime_orchestrates_adapter_stages():
     assert any(event.get("type") == "trace" and event.get("stage") == "tool_results" for event in events)
     assert {"type": "delta", "content": "最终回答"} in events
     assert any(event.get("type") == "telemetry" and event.get("operation") == "agent.core" for event in events)
+
+
+def test_agent_runtime_tool_trace_includes_execution_summary():
+    from agents.langchain_runtime.core.runtime import AgentRuntime
+    from agents.langchain_runtime.core.state import ExecutionPlan, PerceptionResult, ToolStep, UserRequest
+
+    class SummaryAdapter:
+        allowed_tools = ["current_time", "tavily_search", "mx_search"]
+        env_requirements = {}
+
+        def build_context(self, request):
+            return {}
+
+        def perceive(self, state):
+            return PerceptionResult(intent="research", confidence=0.8)
+
+        def plan(self, state):
+            return ExecutionPlan(
+                steps=[
+                    ToolStep(id="time", tool="current_time"),
+                    ToolStep(id="web", tool="tavily_search", input="300750 利空"),
+                ]
+            )
+
+        def tool_funcs(self, state):
+            return {
+                "current_time": lambda query: "当前日期: 2026-06-08",
+                "tavily_search": lambda query: (_ for _ in ()).throw(RuntimeError("network failed")),
+                "mx_search": lambda query: "东方财富资讯结果",
+            }
+
+        def synthesize(self, state):
+            yield "回答"
+
+    events = list(AgentRuntime(SummaryAdapter()).stream(UserRequest(message="300750 最近有没有利空")))
+    tool_trace = next(event for event in events if event.get("stage") == "tool_results")
+    summary = tool_trace["payload"]["summary"]
+
+    assert summary["total_tools"] == 3
+    assert summary["ok_tools"] == 2
+    assert summary["error_tools"] == 1
+    assert summary["skipped_tools"] == 0
+    assert summary["fallback_tools"] == 1
+    assert summary["retry_count"] == 1
+    assert summary["duration_ms"] >= 0
+    event_names = [event["name"] for event in tool_trace["payload"]["tool_events"]]
+    assert event_names.count("tool_call_started") == 3
+    assert "tool_call_failed" in event_names
+    assert "tool_call_retried" in event_names
+    assert "tool_call_fallback" in event_names
 
 
 def test_agent_runtime_emits_error_event_when_stage_fails():
@@ -854,9 +1253,57 @@ def test_general_chat_adapter_builds_core_plan_for_stock_question(monkeypatch):
 
     assert perception.target_type == "single_stock"
     assert any(entity.code == "300750" for entity in perception.entities)
-    assert [step.tool for step in plan.steps] == ["current_time", "structured_market_data", "tavily_search"]
+    assert [step.tool for step in plan.steps] == ["current_time", "structured_market_data"]
     assert any("target_type=single_stock" in step.input for step in plan.steps)
     assert any("question=300750 当前 PE 和 ROE 怎么样" in step.input for step in plan.steps)
+
+
+def test_stock_name_question_requires_market_data_and_mx_sentiment():
+    from agents.langchain_runtime.general_chat.planner import strong_signal_decision
+
+    decision = strong_signal_decision("分析一下今天的紫金矿业走势")
+
+    assert decision.target_type == "single_stock"
+    assert decision.needs_current_time is True
+    assert decision.needs_market_data is True
+    assert decision.needs_financial_data is True
+    assert decision.needs_sentiment is True
+    assert decision.needs_advisor is True
+    assert decision.needs_stock_resolution is True
+
+
+def test_stock_code_question_requires_market_data_and_mx_sentiment():
+    from agents.langchain_runtime.general_chat.planner import strong_signal_decision
+
+    decision = strong_signal_decision("601899 today performance")
+
+    assert decision.target_type == "single_stock"
+    assert decision.needs_current_time is True
+    assert decision.needs_market_data is True
+    assert decision.needs_financial_data is True
+    assert decision.needs_sentiment is True
+    assert decision.needs_advisor is True
+
+
+def test_resolved_stock_trend_plan_fetches_market_data_and_mx_sentiment():
+    from agents.langchain_runtime.general_chat.entities import StockEntity
+    from agents.langchain_runtime.general_chat.planner import strong_signal_decision
+    from agents.langchain_runtime.general_chat.tool_plan import build_tool_plan
+
+    decision = strong_signal_decision("紫金矿业(601899) 分析一下今天的紫金矿业走势")
+    plan = build_tool_plan(
+        decision,
+        resolved_entities=[StockEntity(code="601899", name="紫金矿业", confidence=1.0, source="test")],
+    )
+    tools = [step.tool for step in plan.steps]
+
+    assert "current_time" in tools
+    assert "structured_market_data" in tools
+    assert "mx_search" in tools
+    assert "tavily_search" not in tools
+    assert "sentiment_ai" not in tools
+    assert plan.needs_sentiment_analysis is True
+    assert any("target_type=single_stock" in step.input for step in plan.steps)
 
 
 def test_general_chat_adapter_removes_resolver_dependency_after_entity_resolution(monkeypatch):
@@ -979,6 +1426,55 @@ def test_general_chat_adapter_resumes_stock_candidate_selection(monkeypatch):
     assert "中微公司(688012)" in captured["message"]
     assert "中微公司今年走势怎么样" in captured["message"]
     assert plan.goal == captured["message"]
+
+
+def test_general_chat_adapter_resumes_unresolved_stock_name_clarification(monkeypatch):
+    from agents.langchain_runtime.core.state import AgentState, UserRequest
+    from agents.langchain_runtime.general_chat import adapter as general_adapter
+    from agents.langchain_runtime.general_chat.adapter import GeneralChatAdapter
+    from agents.langchain_runtime.general_chat.entities import StockEntity
+    from agents.langchain_runtime.general_chat.planner import PlannerDecision
+
+    captured = {}
+
+    def fake_plan(message, history, selected_tools=None):
+        captured["message"] = message
+        return PlannerDecision(
+            target_type="single_stock",
+            targets=["兴业银锡"],
+            answer_mode="stock_analysis",
+            needs_current_time=True,
+            needs_market_data=True,
+            needs_financial_data=True,
+            needs_sentiment=True,
+            needs_advisor=True,
+            stock_mentions=["兴业银锡"],
+            confidence=0.8,
+            reason="测试名称澄清恢复",
+        )
+
+    monkeypatch.setattr(general_adapter, "plan_general_chat", fake_plan)
+    monkeypatch.setattr(
+        general_adapter,
+        "resolve_stock_candidates",
+        lambda message, decision, candidate_lookup=None: _FakeResolution(
+            [StockEntity(code="000426", name="兴业银锡", confidence=1.0, source="test")]
+        ),
+    )
+    history = [
+        {"role": "user", "content": "分析一下今天银锡矿业"},
+        {"role": "assistant", "content": "我识别到 今天银锡矿业，但无法确认对应的 A 股代码，请补充 6 位股票代码。"},
+    ]
+    adapter = GeneralChatAdapter(history=history, selected_tools=[])
+    state = AgentState(request=UserRequest(message="兴业银锡"))
+    state.perception = adapter.perceive(state)
+    plan = adapter.plan(state)
+
+    assert "兴业银锡" in captured["message"]
+    assert "分析一下今天银锡矿业" in captured["message"]
+    assert plan.goal == captured["message"]
+    assert any(step.tool == "structured_market_data" for step in plan.steps)
+    assert any(step.tool == "mx_search" for step in plan.steps)
 
 
 def test_policy_preserves_existing_adapter_gaps():

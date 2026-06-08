@@ -1,5 +1,9 @@
+import asyncio
 import sys
+import threading
 from pathlib import Path
+
+import pytest
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -395,7 +399,8 @@ def test_general_chat_planner_repairs_single_stock_analysis_missing_tool_needs(m
 
     assert decision.needs_market_data is True
     assert decision.needs_financial_data is True
-    assert decision.needs_web_search is True
+    assert decision.needs_sentiment is True
+    assert decision.needs_web_search is False
     assert decision.needs_advisor is True
 
 
@@ -707,6 +712,8 @@ def test_stock_resolver_supports_code_name_abbreviation_and_pinyin():
     by_tuojing_code = lookup_stock_candidates("688072")
     by_amec_name = lookup_stock_candidates("中微公司")
     by_amec_short = lookup_stock_candidates("中微")
+    by_xingye_name = lookup_stock_candidates("兴业银锡")
+    by_xingye_alias = lookup_stock_candidates("银锡矿业")
 
     assert by_code[0].code == "600584"
     assert by_code[0].name == "长电科技"
@@ -721,6 +728,9 @@ def test_stock_resolver_supports_code_name_abbreviation_and_pinyin():
     assert by_amec_name[0].code == "688012"
     assert by_amec_name[0].name == "中微公司"
     assert by_amec_short[0].code == "688012"
+    assert by_xingye_name[0].code == "000426"
+    assert by_xingye_alias[0].code == "000426"
+    assert by_xingye_alias[0].name == "兴业银锡"
 
 
 def test_stock_resolver_ranks_exact_match_before_fuzzy_candidates():
@@ -791,6 +801,46 @@ def test_general_chat_resolver_resolves_amec_name_without_suffix_noise():
     assert result.entities[0].code == "688012"
     assert result.entities[0].name == "中微公司"
     assert result.needs_clarification is False
+
+
+def test_general_chat_resolver_resolves_yinxi_mining_alias():
+    from agents.langchain_runtime.general_chat.entity_resolution import resolve_stock_candidates
+    from agents.langchain_runtime.general_chat.planner import strong_signal_decision
+
+    decision = strong_signal_decision("分析一下今天银锡矿业")
+    result = resolve_stock_candidates("分析一下今天银锡矿业", decision)
+
+    assert decision.target_type == "single_stock"
+    assert result.needs_clarification is False
+    assert result.entities[0].code == "000426"
+    assert result.entities[0].name == "兴业银锡"
+
+
+def test_general_chat_resolver_cleans_time_prefix_before_mx_lookup():
+    from agents.langchain_runtime.general_chat.entity_resolution import (
+        CandidateStock,
+        extract_probable_stock_mentions,
+        resolve_stock_candidates,
+    )
+    from agents.langchain_runtime.general_chat.planner import strong_signal_decision
+
+    captured = []
+
+    def fake_lookup(mention):
+        captured.append(mention)
+        if mention == "神火股份":
+            return [CandidateStock(code="000933", name="神火股份", market="SZ", confidence=0.88, source="fixture")]
+        return []
+
+    mentions = extract_probable_stock_mentions("分析一下今天神火股份走势")
+    decision = strong_signal_decision("分析一下今天神火股份走势")
+    result = resolve_stock_candidates("分析一下今天神火股份走势", decision, candidate_lookup=fake_lookup)
+
+    assert mentions == ["神火股份"]
+    assert captured == ["神火股份"]
+    assert result.needs_clarification is False
+    assert result.entities[0].code == "000933"
+    assert result.entities[0].name == "神火股份"
 
 
 def test_general_chat_pipeline_builds_evidence_context_without_bound_agent_tools(monkeypatch):
@@ -884,13 +934,13 @@ def test_general_chat_pipeline_uses_larger_final_answer_budget(monkeypatch):
     assert "最终回答" in text
 
 
-def test_general_chat_pipeline_requires_tavily_for_stock_analysis_and_shows_web_sources(monkeypatch):
+def test_general_chat_pipeline_uses_mx_sentiment_for_stock_analysis_by_default(monkeypatch):
     from agents.langchain_runtime.general_chat import pipeline
     from agents.langchain_runtime.general_chat.entity_resolution import CandidateStock
     from agents.langchain_runtime.general_chat.planner import PlannerDecision
     from agents.langchain_runtime.llm_factory import LLMSettings
 
-    captured = {"tavily_queries": []}
+    captured = {"mx_queries": [], "tavily_queries": []}
     settings = LLMSettings(
         provider="openai-compatible",
         model="qwen-test",
@@ -937,7 +987,11 @@ def test_general_chat_pipeline_requires_tavily_for_stock_analysis_and_shows_web_
     )
     monkeypatch.setattr(pipeline, "current_time_query", lambda: "当前日期: 2026-06-07")
     monkeypatch.setattr(pipeline, "tavily_search_query", fake_tavily)
-    monkeypatch.setattr(pipeline, "mx_search_query", lambda query: "MX资讯: 长电科技公告")
+    monkeypatch.setattr(
+        pipeline,
+        "mx_search_query",
+        lambda query: captured["mx_queries"].append(query) or "MX资讯: 长电科技公告",
+    )
     monkeypatch.setattr(pipeline, "structured_market_data_query", lambda query: "结构化行情数据: 600584 PE 35 ROE 12%")
     monkeypatch.setattr(pipeline, "run_advisor", lambda prompt, max_answer_chars=None: "advisor: 结合偏好谨慎观察")
 
@@ -945,12 +999,12 @@ def test_general_chat_pipeline_requires_tavily_for_stock_analysis_and_shows_web_
     text = "".join(event.get("content", "") for event in events if event.get("type") == "delta")
     system_context = "\n".join(item["content"] for item in captured["messages"] if item["role"] == "system")
 
-    assert captured["tavily_queries"]
-    assert captured["tavily_queries"][0][1] == 5
-    assert "长电科技(600584)" in captured["tavily_queries"][0][0]
-    assert "https://example.com/news-1" in system_context
-    assert "## 网页来源" in text
-    assert "长电科技最新公告" in text
+    assert captured["mx_queries"]
+    assert "长电科技(600584)" in captured["mx_queries"][0]
+    assert captured["tavily_queries"] == []
+    assert "MX资讯: 长电科技公告" in system_context
+    assert "advisor: 结合偏好谨慎观察" in system_context
+    assert "综合回答" in text
 
 
 def test_general_chat_pipeline_emits_observable_trace_events(monkeypatch):
@@ -1006,7 +1060,8 @@ def test_general_chat_pipeline_emits_observable_trace_events(monkeypatch):
     assert traces[0]["payload"]["topic_type"] == "stock_investment_judgement"
     assert traces[1]["payload"]["entities"][0]["code"] == "600584"
     assert "structured_market_data" in traces[2]["payload"]["tools"]
-    assert "tavily_search" in traces[2]["payload"]["tools"]
+    assert "mx_search" in traces[2]["payload"]["tools"]
+    assert "tavily_search" not in traces[2]["payload"]["tools"]
     assert traces[3]["payload"]["ok_tools"]
 
 
@@ -1870,6 +1925,59 @@ def test_general_chat_stream_service_uses_structured_market_data_evidence(monkey
     assert "已获取结构化实时数据" in text
 
 
+def test_general_chat_stream_preserves_assistant_history_for_context(monkeypatch):
+    from app.services import chat_service, history_service, preference_service, record_service
+    import agents.agent_system as agent_system
+
+    captured = {}
+
+    async def fake_session(**kwargs):
+        return {"success": True, "session": {"id": 707, "stock_code": None, "stock_name": None}}
+
+    async def fake_empty_context(**kwargs):
+        return []
+
+    async def fake_preference_context(db, user_id="default"):
+        return ""
+
+    async def fake_save_message(**kwargs):
+        return {"success": True, "message": {"id": 1}}
+
+    async def fake_save_analysis(**kwargs):
+        return {"success": True, "id": 808}
+
+    class FakeAgentSystem:
+        def general_chat_stream(self, user_message, history, selected_tools):
+            captured["history"] = history
+            yield {"type": "delta", "content": "回答"}
+            yield {"type": "done"}
+
+    monkeypatch.setattr(record_service, "get_or_create_conversation_session", fake_session)
+    monkeypatch.setattr(record_service, "get_recent_conversation_context_messages", fake_empty_context)
+    monkeypatch.setattr(record_service, "save_conversation_message", fake_save_message)
+    monkeypatch.setattr(preference_service, "get_preference_context", fake_preference_context)
+    monkeypatch.setattr(history_service, "get_chat_context_messages", fake_empty_context)
+    monkeypatch.setattr(history_service, "save_analysis", fake_save_analysis)
+    monkeypatch.setattr(agent_system, "get_agent_system", lambda: FakeAgentSystem())
+
+    list(
+        chat_service.iter_general_chat_stream_events(
+            "兴业银锡",
+            history=[
+                {"role": "user", "content": "分析一下今天银锡矿业"},
+                {"role": "assistant", "content": "我识别到 今天银锡矿业，但无法确认对应的 A 股代码，请补充 6 位股票代码。"},
+            ],
+            selected_tools=[],
+            user_id="u1",
+        )
+    )
+
+    assert captured["history"][:2] == [
+        {"role": "user", "content": "分析一下今天银锡矿业"},
+        {"role": "assistant", "content": "我识别到 今天银锡矿业，但无法确认对应的 A 股代码，请补充 6 位股票代码。"},
+    ]
+
+
 def test_general_chat_stream_repairs_underplanned_tuojing_stock_analysis(monkeypatch):
     import json
 
@@ -2358,6 +2466,165 @@ def test_record_service_uses_database_clock_for_updated_timestamps(monkeypatch):
 
     assert fake_session_row.updated_at is sentinel
     assert fake_run.finished_at is sentinel
+
+
+def test_quality_record_sync_call_uses_registered_event_loop():
+    from app.services import quality_record_service
+
+    worker_loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=worker_loop.run_forever, daemon=True)
+    thread.start()
+
+    async def current_loop_id():
+        return id(asyncio.get_running_loop())
+
+    try:
+        quality_record_service.set_quality_record_event_loop(worker_loop)
+        assert quality_record_service._run_async(current_loop_id()) == id(worker_loop)
+    finally:
+        if hasattr(quality_record_service, "set_quality_record_event_loop"):
+            quality_record_service.set_quality_record_event_loop(None)
+        worker_loop.call_soon_threadsafe(worker_loop.stop)
+        thread.join(timeout=2)
+        worker_loop.close()
+
+
+@pytest.mark.asyncio
+async def test_history_sync_call_rejects_unregistered_async_context():
+    from app.services import history_service
+
+    async def noop():
+        return "ok"
+
+    history_service.set_history_event_loop(None)
+    with pytest.raises(RuntimeError, match="未注册历史记录事件循环"):
+        history_service.run_async_history_call(noop())
+
+
+@pytest.mark.asyncio
+async def test_quality_issues_endpoint_awaits_async_service(monkeypatch):
+    from app.api import quality
+
+    async def fake_list_quality_issues_async(**kwargs):
+        return {"success": True, "items": [{"stock_code": kwargs["stock_code"]}], "total": 1, "days": kwargs["days"]}
+
+    def fail_sync_wrapper(**kwargs):
+        raise AssertionError("async endpoint must not call sync quality query wrapper")
+
+    monkeypatch.setattr(quality, "list_quality_issues", fail_sync_wrapper, raising=False)
+    monkeypatch.setattr(quality, "list_quality_issues_async", fake_list_quality_issues_async, raising=False)
+
+    result = await quality.get_quality_issues(stock_code="600036", days=3, limit=5)
+
+    assert result["code"] == 0
+    assert result["data"]["items"] == [{"stock_code": "600036"}]
+    assert result["data"]["total"] == 1
+    assert result["data"]["days"] == 3
+
+
+@pytest.mark.asyncio
+async def test_financial_holders_runs_sync_market_service_off_event_loop(monkeypatch):
+    from app.api import financial
+
+    caller_thread_id = threading.get_ident()
+    service_thread_ids = []
+
+    def fake_get_stock_holders(code):
+        service_thread_ids.append(threading.get_ident())
+        return {"success": True, "stock_code": code}
+
+    monkeypatch.setattr(financial.market_service, "get_stock_holders", fake_get_stock_holders)
+    monkeypatch.setattr(financial, "mx_result_to_http", lambda result: result)
+
+    result = await financial.get_top_holders("600036")
+
+    assert result == {"success": True, "stock_code": "600036"}
+    assert service_thread_ids
+    assert service_thread_ids[0] != caller_thread_id
+
+
+@pytest.mark.asyncio
+async def test_chat_session_list_returns_conversation_summary(monkeypatch):
+    from datetime import datetime
+
+    from app.services import history_service
+
+    class FakeSession:
+        id = 88
+        title = "旧标题"
+        stock_code = None
+        stock_name = None
+        updated_at = datetime(2026, 6, 8, 18, 42, 34)
+
+    class FakeMessage:
+        def __init__(self, id, role, content, created_at):
+            self.id = id
+            self.role = role
+            self.content = content
+            self.created_at = created_at
+
+    class FakeScalarResult:
+        def __init__(self, items=None, one=None, scalar_value=None):
+            self._items = items or []
+            self._one = one
+            self._scalar_value = scalar_value
+
+        def scalars(self):
+            return self
+
+        def all(self):
+            return self._items
+
+        def scalar(self):
+            return self._scalar_value
+
+        def scalar_one_or_none(self):
+            return self._one
+
+    first_user = FakeMessage(1, "user", "招商银行最近股东情况如何？", datetime(2026, 6, 8, 18, 40, 0))
+    recent_messages = [
+        FakeMessage(3, "user", "继续分析", datetime(2026, 6, 8, 18, 42, 0)),
+        FakeMessage(2, "assistant", "这是上一轮回答", datetime(2026, 6, 8, 18, 41, 0)),
+    ]
+
+    class FakeDb:
+        def __init__(self):
+            self.calls = 0
+
+        async def execute(self, stmt):
+            self.calls += 1
+            if self.calls == 1:
+                return FakeScalarResult(items=[FakeSession()])
+            if self.calls == 2:
+                return FakeScalarResult(scalar_value=1)
+            if self.calls == 3:
+                return FakeScalarResult(one=first_user)
+            if self.calls == 4:
+                return FakeScalarResult(items=recent_messages)
+            raise AssertionError(f"unexpected query #{self.calls}")
+
+    monkeypatch.setattr(history_service, "async_session_factory", lambda: _AsyncContext(FakeDb()))
+
+    result = await history_service.get_chat_session_list(user_id="2", limit=20)
+
+    assert result["success"] is True
+    assert result["total"] == 1
+    assert result["items"] == [
+        {
+            "source_type": "conversation_session",
+            "source_id": "88",
+            "analysis_type": "chat",
+            "title": "招商银行最近股东情况",
+            "snippet": "助手: 这是上一轮回答\n用户: 继续分析",
+            "created_at": "2026-06-08T18:42:34",
+            "stock_code": None,
+            "stock_name": None,
+            "extra": {
+                "session_id": 88,
+                "first_user_message_id": 1,
+            },
+        }
+    ]
 
 
 class _Token:
