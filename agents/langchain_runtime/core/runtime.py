@@ -1,0 +1,198 @@
+"""Agent Core Runtime orchestration."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping
+from typing import Any
+
+from agents.langchain_runtime.core.events import runtime_event, to_ndjson_event
+from agents.langchain_runtime.core.evidence import build_evidence
+from agents.langchain_runtime.core.execution import execute_plan
+from agents.langchain_runtime.core.policy import apply_policy
+from agents.langchain_runtime.core.state import (
+    AgentState,
+    ExecutionPlan,
+    MemoryContext,
+    PerceptionResult,
+    UserRequest,
+)
+from agents.langchain_runtime.core.synthesis import synthesize_with_adapter
+
+
+class AgentRuntime:
+    """Orchestrates a domain adapter through the standard runtime stages."""
+
+    def __init__(self, adapter):
+        self.adapter = adapter
+
+    def stream(self, request: UserRequest) -> Iterator[dict[str, Any]]:
+        state = AgentState(request=request)
+
+        yield self._event(state, "runtime.stage.started", "memory", "正在加载上下文...")
+        try:
+            context_data = self.adapter.build_context(request)
+            state.context = MemoryContext.model_validate(context_data or {})
+        except Exception as exc:
+            yield self._failed(state, "memory", exc)
+            return
+        yield self._event(state, "runtime.stage.completed", "memory", "上下文已加载。")
+
+        yield self._event(state, "runtime.stage.started", "perception", "正在解析输入...")
+        try:
+            state.perception = PerceptionResult.model_validate(self.adapter.perceive(state))
+        except Exception as exc:
+            yield self._failed(state, "perception", exc)
+            return
+        yield self._trace(
+            state,
+            "planner.decision",
+            "intent",
+            "识别意图",
+            {
+                "intent": state.perception.intent,
+                "target_type": state.perception.target_type,
+                "entities": [entity.model_dump() for entity in state.perception.entities],
+                "confidence": state.perception.confidence,
+            },
+        )
+
+        yield self._event(state, "runtime.stage.started", "planning", "正在生成工具计划...")
+        try:
+            state.plan = ExecutionPlan.model_validate(self.adapter.plan(state))
+        except Exception as exc:
+            yield self._failed(state, "planning", exc)
+            return
+        yield self._event(state, "runtime.stage.completed", "planning", "工具计划已生成。")
+
+        yield self._event(state, "runtime.stage.started", "policy", "正在执行策略检查...")
+        try:
+            allowed_tools = list(getattr(self.adapter, "allowed_tools", []))
+            if state.policy.needs_clarification:
+                state.policy.allowed_tools = allowed_tools
+            else:
+                apply_policy(
+                    state,
+                    allowed_tools=allowed_tools,
+                    env_requirements=dict(getattr(self.adapter, "env_requirements", {})),
+                )
+        except Exception as exc:
+            yield self._failed(state, "policy", exc)
+            return
+        yield self._trace(
+            state,
+            "policy.gate",
+            "policy",
+            "策略检查",
+            {
+                "allowed_tools": state.policy.allowed_tools,
+                "blocked_tools": state.policy.blocked_tools,
+                "blocked_steps": state.policy.blocked_steps,
+                "gaps": state.policy.gaps,
+                "needs_clarification": state.policy.needs_clarification,
+            },
+        )
+
+        if state.policy.needs_clarification:
+            clarification = state.policy.clarification
+            state.synthesis.final_answer = clarification
+            yield self._delta(state, clarification)
+            yield self._completion(state)
+            return
+
+        yield self._event(state, "runtime.stage.started", "tool_execution", "正在执行工具计划...")
+        try:
+            execute_plan(state, self._tool_funcs(state))
+        except Exception as exc:
+            yield self._failed(state, "tool_execution", exc)
+            return
+        yield self._trace(
+            state,
+            "tool.result",
+            "tool_results",
+            "工具结果",
+            {
+                "ok_tools": [result.tool for result in state.execution.tool_results if result.status == "ok"],
+                "gap_tools": [result.tool for result in state.execution.tool_results if result.status != "ok"],
+                "results": [result.model_dump() for result in state.execution.tool_results],
+            },
+        )
+
+        yield self._event(state, "runtime.stage.started", "evidence", "正在归并证据...")
+        try:
+            build_evidence(state)
+        except Exception as exc:
+            yield self._failed(state, "evidence", exc)
+            return
+        yield self._trace(
+            state,
+            "evidence.normalized",
+            "evidence_merge",
+            "证据汇总",
+            {
+                "sources": [item.source for item in state.evidence.items],
+                "gaps": state.evidence.data_gaps,
+            },
+        )
+
+        yield self._event(state, "runtime.stage.started", "synthesis", "正在生成综合回答...")
+        synthesis_errors: list[Exception] = []
+        emitted_synthesis_error = False
+        for chunk in synthesize_with_adapter(state, self.adapter, on_error=synthesis_errors.append):
+            if synthesis_errors and not emitted_synthesis_error:
+                emitted_synthesis_error = True
+                yield self._failed(state, "synthesis", synthesis_errors[0])
+            state.synthesis.final_answer += chunk
+            yield self._delta(state, chunk)
+        yield self._completion(state)
+
+    def _tool_funcs(self, state: AgentState) -> dict:
+        tool_funcs = self.adapter.tool_funcs(state)
+        if tool_funcs is None:
+            return {}
+        if not isinstance(tool_funcs, Mapping):
+            raise TypeError("adapter.tool_funcs(state) must return a mapping")
+        return dict(tool_funcs)
+
+    def _event(
+        self,
+        state: AgentState,
+        name: str,
+        stage: str,
+        content: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        event = runtime_event(name, stage=stage, content=content, payload=payload)
+        state.events.append(event)
+        return to_ndjson_event(event)
+
+    def _trace(
+        self,
+        state: AgentState,
+        name: str,
+        stage: str,
+        content: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        return self._event(state, name, stage, content, payload)
+
+    def _delta(self, state: AgentState, content: str) -> dict[str, Any]:
+        return self._event(state, "synthesis.delta", "", content)
+
+    def _failed(self, state: AgentState, stage: str, exc: Exception) -> dict[str, Any]:
+        state.execution.errors.append(str(exc))
+        return self._event(
+            state,
+            "runtime.stage.failed",
+            stage,
+            f"{stage} 阶段失败",
+            {"stage": stage, "error": str(exc), "error_type": type(exc).__name__},
+        )
+
+    def _completion(self, state: AgentState) -> dict[str, Any]:
+        return self._event(
+            state,
+            "synthesis.completed",
+            "llm_done",
+            "",
+            {"operation": "agent.core", "answer_length": len(state.synthesis.final_answer)},
+        )
