@@ -285,19 +285,20 @@ def _history_for_planner(history: list) -> list:
 
 def _resolve_clarification_selection(user_message: str, history: list) -> str:
     selection = (user_message or "").strip()
-    if not re.fullmatch(r"[1-5]", selection):
-        return user_message
-    choice = int(selection)
     last_assistant_idx = -1
     selected_label = ""
+    choice = int(selection) if re.fullmatch(r"[1-5]", selection) else None
     for idx in range(len(history or []) - 1, -1, -1):
         item = history[idx]
         if not isinstance(item, dict) or item.get("role") != "assistant":
             continue
         content = item.get("content") or ""
-        if "请选择要分析的股票" not in content:
+        if "请选择要分析的股票" in content and choice is not None:
+            selected_label = _candidate_label_from_clarification(content, choice)
+        elif _is_stock_code_clarification(content):
+            selected_label = selection
+        else:
             continue
-        selected_label = _candidate_label_from_clarification(content, choice)
         if selected_label:
             last_assistant_idx = idx
             break
@@ -307,6 +308,11 @@ def _resolve_clarification_selection(user_message: str, history: list) -> str:
     if original_question:
         return f"{selected_label} {original_question}"
     return selected_label
+
+
+def _is_stock_code_clarification(content: str) -> bool:
+    text = content or ""
+    return "无法确认" in text and ("股票代码" in text or "A 股代码" in text or "A股代码" in text)
 
 
 def _candidate_label_from_clarification(content: str, choice: int) -> str:

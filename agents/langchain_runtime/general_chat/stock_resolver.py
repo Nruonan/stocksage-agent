@@ -42,6 +42,7 @@ SEED_STOCKS: tuple[StockSeed, ...] = (
     StockSeed("600584", "长电科技", "SH", ("长电", "长电科技"), "changdiankeji", "cdkj"),
     StockSeed("002156", "通富微电", "SZ", ("通富", "通富微电"), "tongfuweidian", "tfwd"),
     StockSeed("300059", "东方财富", "SZ", ("东财", "东方财富"), "dongfangcaifu", "dfcf"),
+    StockSeed("000426", "兴业银锡", "SZ", ("兴业银锡", "银锡矿业", "兴业矿业"), "xingyeyinxi", "xyyx"),
 )
 
 

@@ -87,8 +87,7 @@ def build_tool_plan(
             )
         )
 
-    is_stock_analysis = decision.target_type == "single_stock" and (bool(entities) or decision.needs_stock_resolution)
-    if is_stock_analysis or decision.needs_web_search or decision.needs_sentiment or decision.needs_advisor:
+    if decision.needs_web_search:
         steps.append(
             ToolStep(
                 tool="tavily_search",
@@ -103,7 +102,7 @@ def build_tool_plan(
             ToolStep(
                 tool="advisor",
                 reason="需要基于证据和用户偏好生成投资参考。",
-                depends_on=["structured_market_data", "mx_search", "tavily_search"],
+                depends_on=_advisor_dependencies(steps),
             )
         )
 
@@ -192,6 +191,15 @@ def _target_type_label(target_type: str) -> str:
         "general_chat": "通用问题",
     }
     return labels.get(target_type, "目标")
+
+
+def _advisor_dependencies(steps: list[ToolStep]) -> list[str]:
+    available_tools = {step.tool for step in steps}
+    return [
+        tool
+        for tool in ["structured_market_data", "mx_search", "tavily_search"]
+        if tool in available_tools
+    ]
 
 
 def _dedupe_steps(steps: list[ToolStep]) -> list[ToolStep]:

@@ -77,25 +77,28 @@ def plan_general_chat(
 
 def strong_signal_decision(message: str, selected_tools: list[str] | None = None) -> PlannerDecision:
     text = message or ""
+    lowered = text.lower()
     codes = extract_stock_codes(text)
     mentions = _dedupe([*detect_known_stock_mentions(text), *extract_probable_stock_mentions(text)])
     date_terms = ["今天", "现在", "当前", "最近", "最新", "今年", "近期"]
-    explicit_time = any(term in text for term in date_terms)
+    english_date_terms = ["today", "now", "current", "recent", "latest", "this year", "ytd"]
+    explicit_time = any(term in text for term in date_terms) or any(term in lowered for term in english_date_terms)
     target_type, targets = _classify_target(text, codes, mentions)
-    stock_intent = target_type == "single_stock" and bool(codes or mentions) and _looks_like_stock_analysis(text)
+    stock_entity = target_type == "single_stock" and bool(codes or mentions or targets)
+    stock_intent = stock_entity and _looks_like_stock_analysis(text)
     market_like_intent = target_type in {"sector", "industry", "index", "fund", "market", "macro"}
     current_context = explicit_time or _looks_like_current_market_question(text)
-    return PlannerDecision(
+    decision = PlannerDecision(
         target_type=target_type,
         targets=targets,
         answer_mode=_answer_mode_for_target(target_type, text),
-        needs_current_time=current_context or stock_intent or market_like_intent,
+        needs_current_time=current_context or stock_entity or market_like_intent,
         needs_stock_resolution=target_type == "single_stock" and bool(mentions and not codes),
-        needs_web_search=stock_intent or market_like_intent or (target_type == "concept" and current_context),
-        needs_market_data=stock_intent or target_type in {"sector", "industry", "index", "fund", "market"},
-        needs_financial_data=stock_intent or target_type in {"sector", "industry", "fund"},
-        needs_sentiment=stock_intent or target_type in {"sector", "industry", "market", "macro"},
-        needs_advisor=stock_intent or target_type in {"sector", "industry", "index", "fund", "market", "macro"},
+        needs_web_search=market_like_intent or (target_type == "concept" and current_context),
+        needs_market_data=stock_entity or target_type in {"sector", "industry", "index", "fund", "market"},
+        needs_financial_data=stock_entity or target_type in {"sector", "industry", "fund"},
+        needs_sentiment=stock_entity or target_type in {"sector", "industry", "market", "macro"},
+        needs_advisor=stock_entity or target_type in {"sector", "industry", "index", "fund", "market", "macro"},
         needs_buffett="buffett" in set(selected_tools or []),
         stock_mentions=mentions,
         stock_codes=codes,
@@ -103,6 +106,7 @@ def strong_signal_decision(message: str, selected_tools: list[str] | None = None
         confidence=0.62 if market_like_intent else 0.55 if stock_intent else 0.45 if mentions or codes or explicit_time else 0.35,
         reason="由强确定信号生成的 fallback 计划。",
     )
+    return PlannerDecision.model_validate(_repair_planner_consistency(decision.model_dump()))
 
 
 def _parse_planner_json(raw: str) -> PlannerDecision | None:
@@ -159,11 +163,15 @@ def _repair_planner_consistency(data: dict[str, Any]) -> dict[str, Any]:
     )
     if is_single_stock_analysis:
         data["needs_current_time"] = True
-        data["needs_web_search"] = True
         data["needs_market_data"] = True
         data["needs_financial_data"] = True
         data["needs_sentiment"] = True
         data["needs_advisor"] = True
+        if data.get("stock_mentions") and not data.get("stock_codes"):
+            missing_fields = list(data.get("missing_fields") or [])
+            if "stock_code" not in missing_fields:
+                missing_fields.append("stock_code")
+            data["missing_fields"] = missing_fields
     return data
 
 
@@ -237,7 +245,28 @@ def _looks_like_concept_question(text: str) -> bool:
 
 
 def _looks_like_current_market_question(text: str) -> bool:
-    return any(term in (text or "") for term in ["走势", "行情", "估值", "涨跌", "景气", "风险", "机会", "怎么看", "怎么样"])
+    normalized = (text or "").lower()
+    return any(
+        term in normalized
+        for term in [
+            "走势",
+            "行情",
+            "估值",
+            "涨跌",
+            "表现",
+            "交易",
+            "盘中",
+            "景气",
+            "风险",
+            "机会",
+            "怎么看",
+            "怎么样",
+            "performance",
+            "price action",
+            "trading",
+            "trade",
+        ]
+    )
 
 
 def _answer_mode_for_target(target_type: str, text: str) -> str:
@@ -253,6 +282,7 @@ def _answer_mode_for_target(target_type: str, text: str) -> str:
 def _looks_like_stock_analysis(text: str) -> bool:
     if not text:
         return False
+    normalized = text.lower()
     intent_terms = [
         "股票",
         "怎样",
@@ -266,11 +296,21 @@ def _looks_like_stock_analysis(text: str) -> bool:
         "投资",
         "价格",
         "股价",
+        "走势",
+        "表现",
+        "交易",
+        "盘中",
+        "强不强",
         "涨跌",
         "涨跌幅",
         "今年",
         "年内",
         "今年以来",
+        "今天",
+        "现在",
+        "当前",
+        "最近",
+        "最新",
         "估值",
         "行情",
         "财务",
@@ -284,8 +324,24 @@ def _looks_like_stock_analysis(text: str) -> bool:
         "新闻",
         "公告",
         "研报",
+        "today",
+        "now",
+        "current",
+        "recent",
+        "latest",
+        "performance",
+        "price action",
+        "trading",
+        "trade",
+        "trend",
+        "quote",
+        "price",
+        "valuation",
+        "financial",
+        "news",
+        "sentiment",
     ]
-    return any(term in text for term in intent_terms)
+    return any(term in normalized for term in intent_terms)
 
 
 def _dedupe(values: list[str]) -> list[str]:

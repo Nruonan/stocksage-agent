@@ -43,7 +43,7 @@ def resolve_stock_candidates(
     all_candidates: list[CandidateStock] = []
     gaps: list[str] = []
     for mention in mentions:
-        candidates = _dedupe_candidates(candidate_lookup(mention))
+        candidates = _lookup_candidates_with_variants(mention, candidate_lookup)
         if not candidates:
             gaps.append(f"未能解析股票简称或名称: {mention}")
             continue
@@ -115,12 +115,42 @@ def _clean_mention(value: str) -> str:
     stop_words = {"这个", "股票", "帮我", "一下", "分析", "看看"}
     for word in stop_words:
         value = value.replace(word, "")
-    for marker in ["今年", "走势", "趋势", "我想", "下周", "买进", "买入", "怎么样", "怎么看"]:
+    leading_markers = [
+        "今天",
+        "现在",
+        "当前",
+        "最近",
+        "最新",
+        "近期",
+        "今年",
+        "年内",
+        "今日",
+        "明天",
+        "昨天",
+    ]
+    changed = True
+    while changed:
+        changed = False
+        for marker in leading_markers:
+            if value.startswith(marker) and len(value) > len(marker) + 1:
+                value = value[len(marker) :]
+                changed = True
+    for marker in ["今年", "走势", "趋势", "我想", "下周", "买进", "买入", "怎么样", "怎么看", "表现", "行情"]:
         if marker in value:
             value = value.split(marker, 1)[0]
     if len(value) < 2:
         return ""
     return value[:12]
+
+
+def _lookup_candidates_with_variants(mention: str, candidate_lookup: CandidateLookup) -> list[CandidateStock]:
+    variants = _dedupe([_clean_mention(mention), mention])
+    all_candidates: list[CandidateStock] = []
+    for variant in variants:
+        all_candidates.extend(candidate_lookup(variant))
+        if all_candidates:
+            break
+    return _dedupe_candidates(all_candidates)
 
 
 def _entities_for_codes(codes: list[str], text: str = "") -> list[StockEntity]:
