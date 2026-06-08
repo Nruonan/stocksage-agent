@@ -30,6 +30,15 @@
         <div class="item-actions">
           <el-button size="small" text @click="viewDetail(item)">查看详情</el-button>
           <el-button
+            v-if="canResumeSession(item)"
+            size="small"
+            text
+            type="primary"
+            @click="resumeSession(item)"
+          >
+            继续对话
+          </el-button>
+          <el-button
             v-if="canDeleteItem(item)"
             size="small"
             text
@@ -62,7 +71,7 @@ const props = defineProps({
   type: { type: String, default: '' },
 })
 
-const emit = defineEmits(['update:visible'])
+const emit = defineEmits(['update:visible', 'session-selected'])
 
 const visible = computed({
   get: () => props.visible,
@@ -99,6 +108,7 @@ async function loadHistory() {
     }
   } catch (e) {
     console.error('加载历史记录失败:', e)
+    ElMessage.error('加载历史记录失败')
   } finally {
     loading.value = false
   }
@@ -163,6 +173,10 @@ function canDeleteItem(item) {
   return !searchMode.value || item.source_type === 'history'
 }
 
+function canResumeSession(item) {
+  return item.source_type === 'conversation_session' || item.analysis_type === 'chat'
+}
+
 function formatDate(value) {
   if (!value) return ''
   return String(value).slice(0, 10)
@@ -190,26 +204,46 @@ async function viewDetail(item) {
   detailVisible.value = true
   if (item.source_type === 'conversation_session') {
     try {
-      const sessionId = item.extra?.session_id || item.source_id
-      const res = await api.get(`/search/session/${sessionId}`)
-      if (res.code === 0 && res.data) {
-        detailTitle.value = res.data.session?.title || detailTitle.value
-        detailContent.value = formatRichText(res.data.content || '')
-      }
+      const data = await loadSessionDetail(item)
+      detailTitle.value = data.session?.title || detailTitle.value
+      detailContent.value = formatRichText(data.content || '')
     } catch (e) {
       console.error('加载会话详情失败:', e)
+      ElMessage.error('加载会话详情失败')
     }
     return
   }
-  if (item.source_type !== 'history') return
+  const sourceType = item.source_type || 'history'
+  if (sourceType !== 'history') return
   try {
-    const res = await api.get(`/history/${item.source_id}`)
+    const recordId = item.source_id || item.id
+    if (!recordId) return
+    const res = await api.get(`/history/${recordId}`)
     if (res.code === 0 && res.data) {
       detailTitle.value = res.data.title || detailTitle.value
       detailContent.value = formatRichText(res.data.content || '')
     }
   } catch (e) {
     console.error('加载历史详情失败:', e)
+  }
+}
+
+async function loadSessionDetail(item) {
+  const sessionId = item.extra?.session_id || item.source_id
+  if (!sessionId) throw new Error('missing session id')
+  const res = await api.get(`/search/session/${sessionId}`)
+  if (res.code !== 0 || !res.data) throw new Error(res.message || '加载失败')
+  return res.data
+}
+
+async function resumeSession(item) {
+  try {
+    const data = await loadSessionDetail(item)
+    emit('session-selected', data)
+    visible.value = false
+  } catch (e) {
+    console.error('恢复会话失败:', e)
+    ElMessage.error('恢复会话失败')
   }
 }
 

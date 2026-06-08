@@ -132,6 +132,7 @@
     <HistoryDrawer
       v-model:visible="historyVisible"
       type="chat"
+      @session-selected="loadSessionFromHistory"
     />
   </div>
 </template>
@@ -408,9 +409,12 @@ function handleChatEvent(event) {
 }
 
 function clearChat() {
+  sessionId.value = null
   messages.value = []
   streamingContent.value = ''
   traceBlocks.value = []
+  currentThinking.value = ''
+  currentEmotion.value = ''
   seedGreeting()
 }
 
@@ -422,6 +426,24 @@ function startNewChat() {
   currentEmotion.value = ''
   traceBlocks.value = []
   seedGreeting()
+}
+
+function loadSessionFromHistory(payload) {
+  const session = payload?.session || {}
+  const sessionMessages = Array.isArray(payload?.messages) ? payload.messages : []
+  sessionId.value = session.id || payload?.session_id || null
+  messages.value = sessionMessages
+    .filter((msg) => msg.role === 'user' || msg.role === 'assistant')
+    .map((msg) => ({ role: msg.role, content: msg.content || '' }))
+    .filter((msg) => msg.content.trim())
+  streamingContent.value = ''
+  currentThinking.value = ''
+  currentEmotion.value = ''
+  traceBlocks.value = []
+  if (messages.value.length === 0) {
+    seedGreeting()
+  }
+  scrollToBottom()
 }
 
 function appendTraceEvent(event) {
