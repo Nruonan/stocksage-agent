@@ -90,18 +90,20 @@ const renderedContent = computed(() => {
 .stream-output {
   min-height: 200px;
   position: relative;
+  padding: 2px 0;
 }
 
 .streaming-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
-  background: #ecf5ff;
-  border-radius: 4px;
+  padding: 9px 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 8px;
   margin-bottom: 12px;
   font-size: 13px;
-  color: #409eff;
+  color: #2563eb;
 }
 
 .meta-info {
@@ -115,48 +117,62 @@ const renderedContent = computed(() => {
   margin-bottom: 8px;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   font-size: 12px;
-  color: #909399;
+  color: #64748b;
 }
 
 .stock-name {
   font-size: 14px;
-  color: #303133;
+  color: #111827;
   font-weight: 500;
 }
 
 .emotional-block {
-  padding: 8px 12px;
-  background: #f0f9eb;
-  border-radius: 4px;
+  padding: 9px 12px;
+  background: #ecfdf5;
+  border: 1px solid #bbf7d0;
+  border-radius: 8px;
   margin-bottom: 12px;
   font-size: 13px;
-  color: #67c23a;
+  color: #047857;
   line-height: 1.6;
 }
 
 .content-block {
+  padding: 16px;
   margin-bottom: 12px;
+  color: #1f2937;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
   line-height: 1.8;
   font-size: 14px;
 }
 
-.content-block :deep(h2) { font-size: 16px; margin: 16px 0 8px; }
-.content-block :deep(h3) { font-size: 14px; margin: 12px 0 6px; }
+.content-block :deep(h2) {
+  padding-bottom: 6px;
+  border-bottom: 1px solid #edf2f7;
+  font-size: 17px;
+  margin: 16px 0 10px;
+}
+.content-block :deep(h3) { font-size: 15px; margin: 12px 0 6px; }
 .content-block :deep(p) { margin: 6px 0; }
 .content-block :deep(ul), .content-block :deep(ol) { padding-left: 20px; }
 .content-block :deep(li) { margin: 4px 0; }
 .content-block :deep(code) {
-  background: #f5f7fa;
-  padding: 1px 5px;
-  border-radius: 3px;
+  color: #be123c;
+  background: #f8fafc;
+  padding: 2px 5px;
+  border-radius: 4px;
   font-size: 12px;
 }
 .content-block :deep(pre) {
-  background: #f5f7fa;
+  color: #e5e7eb;
+  background: #111827;
   padding: 12px;
-  border-radius: 4px;
+  border-radius: 8px;
   overflow-x: auto;
 }
 
@@ -166,8 +182,20 @@ const renderedContent = computed(() => {
 
 .action-bar {
   display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 12px;
-  border-top: 1px solid #ebeef5;
+  border-top: 1px solid #edf2f7;
+}
+
+@media (max-width: 768px) {
+  .content-block {
+    padding: 12px;
+  }
+
+  .action-bar {
+    justify-content: flex-start;
+  }
 }
 </style>

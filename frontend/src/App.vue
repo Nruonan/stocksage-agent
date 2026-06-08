@@ -144,6 +144,25 @@ function handleLogout() {
 </script>
 
 <style>
+:root {
+  --app-bg: #f4f7fb;
+  --surface: #ffffff;
+  --surface-muted: #f8fafc;
+  --line: #dfe7f1;
+  --line-soft: #edf2f7;
+  --text-main: #111827;
+  --text-regular: #334155;
+  --text-muted: #64748b;
+  --brand: #2563eb;
+  --brand-soft: #eff6ff;
+  --success: #0f766e;
+  --danger: #dc2626;
+  --shadow-sm: 0 6px 18px rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 12px 30px rgba(15, 23, 42, 0.07);
+  --radius: 10px;
+  --radius-sm: 8px;
+}
+
 * {
   margin: 0;
   padding: 0;
@@ -153,6 +172,8 @@ function handleLogout() {
 html, body, #app, #app-container {
   height: 100%;
   font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  color: var(--text-main);
+  background: var(--app-bg);
 }
 
 .main-container {
@@ -164,7 +185,8 @@ html, body, #app, #app-container {
   flex-shrink: 0;
   min-width: 176px;
   width: 176px !important;
-  background: linear-gradient(180deg, #1a1a2e 0%, #16213e 100%);
+  background: var(--surface);
+  border-right: 1px solid var(--line);
   overflow-x: visible;
   overflow-y: auto;
 }
@@ -176,15 +198,15 @@ html, body, #app, #app-container {
   justify-content: flex-start;
   gap: 10px;
   padding: 0 14px;
-  color: #409eff;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--brand);
+  border-bottom: 1px solid var(--line-soft);
 }
 
 .sidebar-logo-text {
   font-size: 14px;
   font-weight: 600;
-  color: rgba(255, 255, 255, 0.92);
-  letter-spacing: 0.02em;
+  color: var(--text-main);
+  letter-spacing: 0;
   white-space: nowrap;
 }
 
@@ -206,7 +228,7 @@ html, body, #app, #app-container {
   min-height: 44px;
   padding: 8px 12px;
   border-radius: 8px;
-  color: rgba(255, 255, 255, 0.72);
+  color: var(--text-muted);
   text-decoration: none;
   transition: background 0.15s, color 0.15s;
   box-sizing: border-box;
@@ -220,13 +242,14 @@ html, body, #app, #app-container {
 }
 
 .sidebar-link:hover {
-  color: #fff;
-  background: rgba(255, 255, 255, 0.08);
+  color: var(--brand);
+  background: var(--brand-soft);
 }
 
 .sidebar-link.is-active {
-  color: #409eff;
-  background: rgba(64, 158, 255, 0.18);
+  color: var(--brand);
+  background: var(--brand-soft);
+  box-shadow: inset 3px 0 0 var(--brand);
 }
 
 .sidebar-nav-icon {
@@ -242,15 +265,16 @@ html, body, #app, #app-container {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: #fff;
-  border-bottom: 1px solid #e6e6e6;
+  background: rgba(255, 255, 255, 0.96);
+  border-bottom: 1px solid var(--line);
   padding: 0 20px;
   height: 64px;
+  z-index: 5;
 }
 
 .app-title {
   font-size: 18px;
-  color: #303133;
+  color: var(--text-main);
   font-weight: 600;
 }
 
@@ -264,10 +288,15 @@ html, body, #app, #app-container {
   width: 280px;
 }
 
+.header-search .el-input__wrapper {
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+
 .header-user {
   max-width: 120px;
   overflow: hidden;
-  color: #606266;
+  color: var(--text-muted);
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -275,9 +304,82 @@ html, body, #app, #app-container {
 
 /* 主内容区：flex 子项默认可溢出隐藏，需 min-width:0 + 横向滚动，图表左边才不会被「吃掉」 */
 .app-main {
-  background: #f5f7fa;
+  background: var(--app-bg);
   padding: 20px;
   min-width: 0;
   overflow-x: auto;
+}
+
+.el-card {
+  border-color: var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+
+.el-card.is-hover-shadow:hover,
+.el-card.is-always-shadow {
+  box-shadow: var(--shadow-md);
+}
+
+.el-card__header {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.el-button {
+  border-radius: 8px;
+}
+
+.el-button.is-circle {
+  border-radius: 50%;
+}
+
+.el-table {
+  --el-table-border-color: var(--line-soft);
+  --el-table-header-bg-color: var(--surface-muted);
+  --el-table-header-text-color: var(--text-regular);
+  --el-table-row-hover-bg-color: #f1f5f9;
+  color: var(--text-regular);
+}
+
+.el-table th.el-table__cell {
+  font-weight: 700;
+}
+
+.el-tabs--border-card {
+  border-color: var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.el-tabs--border-card > .el-tabs__header {
+  background: var(--surface-muted);
+  border-bottom-color: var(--line);
+}
+
+.el-tag {
+  border-radius: 999px;
+}
+
+@media (max-width: 900px) {
+  .sidebar {
+    min-width: 148px;
+    width: 148px !important;
+  }
+
+  .sidebar-link {
+    padding: 8px 10px;
+  }
+
+  .header-search {
+    width: 200px;
+  }
+}
+
+@media (max-width: 720px) {
+  .main-container {
+    min-width: 720px;
+  }
 }
 </style>

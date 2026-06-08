@@ -11,7 +11,13 @@
     />
 
     <div v-if="!started" class="start-section">
-      <p class="desc">{{ description }}</p>
+      <div class="start-icon">
+        <el-icon><component :is="buttonIcon || 'TrendCharts'" /></el-icon>
+      </div>
+      <div class="start-copy">
+        <h3>{{ buttonLabel }}</h3>
+        <p class="desc">{{ description }}</p>
+      </div>
       <el-button
         :type="buttonType"
         size="large"
@@ -19,7 +25,7 @@
         @click="startAnalysis"
         :icon="buttonIcon"
       >
-        {{ buttonLabel }}
+        开始生成
       </el-button>
     </div>
 
@@ -37,22 +43,20 @@
       @clear="clearAnalysis"
     />
 
-    <el-button
-      v-if="started && !isStreaming"
-      type="primary"
-      style="margin-top: 12px;"
-      @click="startAnalysis"
-    >
-      重新生成
-    </el-button>
+    <div v-if="started" class="panel-actions">
+      <el-button
+        v-if="!isStreaming"
+        type="primary"
+        plain
+        @click="startAnalysis"
+      >
+        重新生成
+      </el-button>
 
-    <el-button
-      v-if="started"
-      style="margin-top: 12px; margin-left: 8px;"
-      @click="showHistory"
-    >
-      <el-icon><Clock /></el-icon> 历史记录
-    </el-button>
+      <el-button @click="showHistory">
+        <el-icon><Clock /></el-icon> 历史记录
+      </el-button>
+    </div>
 
     <HistoryDrawer
       v-model:visible="historyVisible"
@@ -259,12 +263,42 @@ function showHistory() {
 }
 
 .start-section {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  min-height: 280px;
+  padding: 34px 20px;
   text-align: center;
-  padding: 40px 0;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 10px;
+}
+
+.start-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 54px;
+  height: 54px;
+  margin-bottom: 14px;
+  color: #2563eb;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 14px;
+  font-size: 26px;
+}
+
+.start-copy h3 {
+  margin: 0 0 8px;
+  color: #111827;
+  font-size: 17px;
+  line-height: 1.35;
 }
 
 .desc {
-  color: #909399;
+  max-width: 560px;
+  color: #64748b;
   font-size: 14px;
   margin-bottom: 20px;
   line-height: 1.6;
@@ -272,5 +306,27 @@ function showHistory() {
 
 .quality-alert {
   margin-bottom: 12px;
+}
+
+.panel-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid #edf2f7;
+}
+
+@media (max-width: 768px) {
+  .start-section {
+    min-height: 240px;
+    padding: 28px 14px;
+  }
+
+  .panel-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
 }
 </style>

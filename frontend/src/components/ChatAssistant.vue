@@ -1,20 +1,91 @@
 <template>
-  <div class="chat-assistant">
+  <div class="chat-assistant" :class="{ 'is-general': props.context === 'general' }">
+    <div class="chat-toolbar">
+      <div class="chat-heading">
+        <div class="chat-title-row">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="chat-title">{{ contextTitle }}</span>
+          <el-tag size="small" type="success" effect="plain">流式响应</el-tag>
+        </div>
+        <div class="chat-subtitle">{{ contextSubtitle }}</div>
+      </div>
+
+      <div class="chat-toolbar-actions">
+        <el-tooltip
+          v-if="props.context === 'general'"
+          :content="buffettToolEnabled ? '关闭巴菲特工具' : '启用巴菲特工具'"
+          placement="bottom"
+        >
+          <span class="action-tooltip-wrap">
+            <el-button
+              class="tool-toggle"
+              size="small"
+              :type="buffettToolEnabled ? 'danger' : 'info'"
+              :plain="!buffettToolEnabled"
+              @click="buffettToolEnabled = !buffettToolEnabled"
+              :disabled="isStreaming"
+            >
+              <el-icon><MagicStick /></el-icon>
+              <span>巴菲特工具</span>
+            </el-button>
+          </span>
+        </el-tooltip>
+
+        <el-tooltip content="新聊天" placement="bottom">
+          <span class="action-tooltip-wrap">
+            <el-button size="small" circle plain @click="startNewChat" :disabled="isStreaming">
+              <el-icon><Plus /></el-icon>
+            </el-button>
+          </span>
+        </el-tooltip>
+        <el-tooltip content="清空对话" placement="bottom">
+          <span class="action-tooltip-wrap">
+            <el-button size="small" circle plain @click="clearChat" :disabled="isStreaming">
+              <el-icon><Delete /></el-icon>
+            </el-button>
+          </span>
+        </el-tooltip>
+        <el-tooltip content="历史记录" placement="bottom">
+          <span class="action-tooltip-wrap">
+            <el-button size="small" circle plain @click="historyVisible = true">
+              <el-icon><Clock /></el-icon>
+            </el-button>
+          </span>
+        </el-tooltip>
+      </div>
+    </div>
+
     <div class="chat-messages" ref="msgContainer">
       <div
         v-for="(msg, idx) in messages"
         :key="idx"
         :class="['msg-item', msg.role]"
       >
-        <div class="msg-avatar">{{ msg.role === 'user' ? 'U' : 'AI' }}</div>
+        <el-avatar
+          :size="36"
+          shape="square"
+          :class="['msg-avatar', msg.role]"
+        >
+          <el-icon v-if="msg.role === 'user'"><UserFilled /></el-icon>
+          <el-icon v-else><ChatLineRound /></el-icon>
+        </el-avatar>
         <div class="msg-content">
+          <div class="msg-meta">
+            <span>{{ msg.role === 'user' ? '你' : assistantLabel }}</span>
+          </div>
           <div class="msg-text" v-html="renderContent(msg.content)"></div>
         </div>
       </div>
 
       <div v-if="isStreaming" class="msg-item assistant">
-        <div class="msg-avatar">AI</div>
+        <el-avatar :size="36" shape="square" class="msg-avatar assistant">
+          <el-icon><ChatLineRound /></el-icon>
+        </el-avatar>
         <div class="msg-content">
+          <div class="msg-meta">
+            <span>{{ assistantLabel }}</span>
+            <el-tag size="small" type="primary" effect="plain">生成中</el-tag>
+          </div>
           <div v-if="currentThinking" class="msg-thinking">
             <el-icon class="is-loading"><Loading /></el-icon> {{ currentThinking }}
           </div>
@@ -27,9 +98,11 @@
     <div class="chat-input-area">
       <el-input
         v-model="inputText"
-        placeholder="输入您的问题..."
+        class="chat-input"
+        placeholder="输入市场、行业、资产配置或个股问题..."
         @keyup.enter.exact="sendMessage"
         :disabled="isStreaming"
+        :prefix-icon="EditPen"
         clearable
       >
         <template #append>
@@ -39,31 +112,21 @@
             :loading="isStreaming"
             :disabled="!inputText.trim()"
           >
+            <el-icon><Promotion /></el-icon>
             发送
           </el-button>
         </template>
       </el-input>
     </div>
 
-    <div class="chat-actions">
-      <span class="session-indicator">{{ sessionId ? `会话 #${sessionId}` : '新会话' }}</span>
-      <el-button
-        v-if="props.context === 'general'"
-        size="small"
-        :type="buffettToolEnabled ? 'danger' : 'info'"
-        :plain="!buffettToolEnabled"
-        @click="buffettToolEnabled = !buffettToolEnabled"
-        :disabled="isStreaming"
-      >
-        <el-icon><MagicStick /></el-icon> 巴菲特工具
-      </el-button>
-      <el-button size="small" type="primary" plain @click="startNewChat" :disabled="isStreaming">
-        新聊天
-      </el-button>
-      <el-button size="small" @click="clearChat">清空对话</el-button>
-      <el-button size="small" @click="historyVisible = true">
-        <el-icon><Clock /></el-icon> 历史记录
-      </el-button>
+    <div class="chat-footer">
+      <span class="session-indicator">
+        <el-icon><Connection /></el-icon>
+        {{ sessionLabel }}
+      </span>
+      <span class="chat-state" :class="{ 'is-active': isStreaming }">
+        {{ isStreaming ? '模型生成中' : '可继续提问' }}
+      </span>
     </div>
 
     <HistoryDrawer
@@ -80,7 +143,16 @@ export default { name: 'ChatAssistant' }
 <script setup>
 import { computed, ref, nextTick, watch, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
-import { MagicStick } from '@element-plus/icons-vue'
+import {
+  ChatLineRound,
+  Connection,
+  Delete,
+  EditPen,
+  MagicStick,
+  Plus,
+  Promotion,
+  UserFilled,
+} from '@element-plus/icons-vue'
 import { streamRequest } from '@/api'
 import HistoryDrawer from './HistoryDrawer.vue'
 
@@ -106,6 +178,25 @@ const sessionId = ref(null)
 const buffettToolEnabled = ref(false)
 const selectedTools = computed(() =>
   props.context === 'general' && buffettToolEnabled.value ? ['buffett'] : []
+)
+const assistantLabel = computed(() =>
+  props.context === 'general' ? '金融助手' : '个股助手'
+)
+const contextTitle = computed(() =>
+  props.context === 'general' ? '通用金融聊天' : 'AI 对话助手'
+)
+const contextSubtitle = computed(() => {
+  if (props.context === 'general') {
+    return '围绕市场、行业、资产配置和风险控制进行连续对话'
+  }
+  const name = (props.stockName || '').trim()
+  const code = (props.stockCode || '').trim()
+  if (name && code) return `${name}（${code}）的上下文对话`
+  if (code) return `${code} 的上下文对话`
+  return '结合当前个股页面上下文进行分析'
+})
+const sessionLabel = computed(() =>
+  sessionId.value ? `会话 #${sessionId.value}` : '新会话'
 )
 
 function buildGreetingText() {
@@ -365,57 +456,176 @@ function scrollToBottom() {
   display: flex;
   flex-direction: column;
   height: 500px;
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
+  color: #1f2937;
+  background: #ffffff;
+  border: 1px solid #dfe7f1;
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.07);
   overflow: hidden;
+}
+
+.chat-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  background: #ffffff;
+  border-bottom: 1px solid #e5edf5;
+}
+
+.chat-heading {
+  min-width: 0;
+}
+
+.chat-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #16a34a;
+  box-shadow: 0 0 0 4px rgba(22, 163, 74, 0.12);
+  flex-shrink: 0;
+}
+
+.chat-title {
+  min-width: 0;
+  overflow: hidden;
+  color: #111827;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-subtitle {
+  margin-top: 4px;
+  overflow: hidden;
+  color: #6b7280;
+  font-size: 12px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-toolbar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.action-tooltip-wrap {
+  display: inline-flex;
+}
+
+.tool-toggle {
+  border-radius: 999px;
 }
 
 .chat-messages {
   flex: 1;
   overflow-y: auto;
-  padding: 16px;
-  background: #fafafa;
+  padding: 18px;
+  background:
+    linear-gradient(180deg, rgba(248, 250, 252, 0.95), rgba(255, 255, 255, 0.96)),
+    #f8fafc;
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+.chat-messages::-webkit-scrollbar {
+  width: 8px;
+}
+
+.chat-messages::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+
+.chat-messages::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .msg-item {
   display: flex;
-  gap: 10px;
-  margin-bottom: 16px;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 18px;
 }
 
-.msg-item.user { flex-direction: row-reverse; }
+.msg-item.user {
+  flex-direction: row-reverse;
+}
 
 .msg-avatar {
-  width: 32px;
-  height: 32px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 12px;
-  font-weight: 600;
+  border-radius: 10px;
   flex-shrink: 0;
 }
 
-.msg-item.user .msg-avatar { background: #409eff; color: white; }
-.msg-item.assistant .msg-avatar { background: #67c23a; color: white; }
+.msg-avatar.user {
+  color: #ffffff;
+  background: #2563eb;
+}
+
+.msg-avatar.assistant {
+  color: #ffffff;
+  background: #0f766e;
+}
 
 .msg-content {
-  max-width: 75%;
+  max-width: min(76%, 820px);
+  min-width: 0;
 }
 
-.msg-item.user .msg-content { text-align: right; }
+.msg-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 5px;
+  color: #6b7280;
+  font-size: 12px;
+  line-height: 1.2;
+}
+
+.msg-item.user .msg-content {
+  text-align: right;
+}
+
+.msg-item.user .msg-meta {
+  justify-content: flex-end;
+}
 
 .msg-text {
-  padding: 10px 14px;
-  border-radius: 8px;
+  padding: 11px 14px;
+  border-radius: 10px;
   font-size: 14px;
-  line-height: 1.6;
+  line-height: 1.7;
+  text-align: left;
   word-break: break-word;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
 }
 
-.msg-item.user .msg-text { background: #409eff; color: white; }
-.msg-item.assistant .msg-text { background: white; border: 1px solid #ebeef5; }
+.msg-item.user .msg-text {
+  color: #ffffff;
+  background: #2563eb;
+  border-top-right-radius: 4px;
+}
+
+.msg-item.assistant .msg-text {
+  color: #1f2937;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-top-left-radius: 4px;
+}
 
 .msg-text :deep(h2),
 .msg-text :deep(h3),
@@ -440,11 +650,11 @@ function scrollToBottom() {
 
 .msg-text :deep(blockquote) {
   margin: 8px 0;
-  padding: 6px 10px;
-  color: #606266;
-  background: #f5f7fa;
-  border-left: 3px solid #c0c4cc;
-  border-radius: 4px;
+  padding: 7px 10px;
+  color: #475569;
+  background: #f8fafc;
+  border-left: 3px solid #94a3b8;
+  border-radius: 6px;
 }
 
 .msg-text :deep(pre) {
@@ -458,11 +668,11 @@ function scrollToBottom() {
 }
 
 .msg-text :deep(code) {
-  padding: 1px 4px;
+  padding: 2px 5px;
   font-family: Consolas, Monaco, monospace;
   font-size: 12px;
-  color: #d63384;
-  background: #f6f8fa;
+  color: #be123c;
+  background: #f8fafc;
   border-radius: 4px;
 }
 
@@ -473,7 +683,7 @@ function scrollToBottom() {
 }
 
 .msg-text :deep(a) {
-  color: #337ecc;
+  color: #2563eb;
   text-decoration: none;
 }
 
@@ -482,46 +692,121 @@ function scrollToBottom() {
 }
 
 .msg-thinking {
+  width: fit-content;
+  max-width: 100%;
+  padding: 6px 9px;
+  margin-bottom: 6px;
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 999px;
   font-size: 12px;
-  color: #e6a23c;
-  margin-bottom: 4px;
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
 .msg-emotion {
+  width: fit-content;
+  max-width: 100%;
   font-size: 12px;
-  color: #67c23a;
-  margin-top: 4px;
-  padding: 4px 8px;
-  background: #f0f9eb;
-  border-radius: 4px;
+  color: #047857;
+  margin-top: 6px;
+  padding: 5px 9px;
+  background: #ecfdf5;
+  border: 1px solid #bbf7d0;
+  border-radius: 999px;
 }
 
 .streaming-text {
-  background: #ecf5ff !important;
+  background: #eff6ff !important;
+  border-color: #bfdbfe !important;
 }
 
 .chat-input-area {
-  padding: 12px 16px;
-  border-top: 1px solid #ebeef5;
-  background: white;
+  padding: 14px 16px 10px;
+  border-top: 1px solid #e5edf5;
+  background: #ffffff;
 }
 
-.chat-actions {
+.chat-input :deep(.el-input__wrapper) {
+  min-height: 42px;
+  border-radius: 8px 0 0 8px;
+  box-shadow: 0 0 0 1px #d8e2ee inset;
+}
+
+.chat-input :deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 1px #2563eb inset;
+}
+
+.chat-input :deep(.el-input-group__append) {
+  overflow: hidden;
+  border-radius: 0 8px 8px 0;
+  box-shadow: 0 0 0 1px #2563eb inset;
+}
+
+.chat-input :deep(.el-input-group__append .el-button) {
+  min-height: 42px;
+  padding: 0 16px;
+  border-radius: 0;
+}
+
+.chat-footer {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 8px 16px;
-  background: #fafafa;
-  border-top: 1px solid #ebeef5;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 16px 12px;
+  background: #ffffff;
 }
 
 .session-indicator {
-  margin-right: auto;
-  color: #909399;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: #64748b;
   font-size: 12px;
+}
+
+.chat-state {
+  color: #64748b;
+  font-size: 12px;
+}
+
+.chat-state.is-active {
+  color: #2563eb;
+}
+
+@media (max-width: 768px) {
+  .chat-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .chat-toolbar-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .chat-messages {
+    padding: 14px;
+  }
+
+  .msg-content {
+    max-width: calc(100% - 48px);
+  }
+
+  .msg-text {
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+
+  .chat-footer {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+  }
 }
 </style>
