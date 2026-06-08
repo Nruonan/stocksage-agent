@@ -1,0 +1,69 @@
+五、任务规划：如何实现可靠的规划与执行
+5.1 规划失败的常见原因
+原因	表现	解决方案
+目标不明确	生成的计划与用户意图不符	澄清需求、多轮确认
+分解不当	步骤太粗或太细	动态调整粒度
+依赖错误	顺序错误导致失败	依赖验证、拓扑排序
+资源评估不足	时间/成本超支	资源预估、进度监控
+5.2 自适应规划系统
+代码块
+Python
+return self._parse_plan(response)
+def_validate_plan(self, plan: ExecutionPlan, goal: str) -> dict:
+"""验证计划的可行性"""
+ issues = []
+# 检查1：循环依赖
+if self._has_circular_dependency(plan):
+ issues.append("存在循环依赖")
+# 检查2：工具可用性
+for task in plan.tasks:
+ tool = self._get_tool_for_task(task)
+ifnot tool:
+ issues.append(f"任务{task.task_id}缺少可用工具")
+# 检查3：估算合理性
+ total_time = sum(task.estimated_time for task in plan.tasks)
+if total_time > 300: # 5分钟
+ issues.append(f"总预估时间{total_time}秒过长")
+# 检查4：步骤完整性
+if self._check_plan_completeness(plan, goal):
+ issues.append("计划可能未覆盖所有必要步骤")
+return {
+"is_valid": len(issues) == 0,
+"issues": issues
+ }
+def_refine_plan(self, plan: ExecutionPlan, issues: list) -> ExecutionPlan:
+"""根据问题修正计划"""
+ prompt = f"""
+ 当前计划存在问题：
+{chr(10).join(f'- {issue}'for issue in issues)}
+ 计划内容：
+{self._plan_to_string(plan)}
+ 请修正这些问题，返回新的计划。
+ """
+ response = self.llm.complete(prompt)
+return self._parse_plan(response)
+defexecute_with_monitoring(self, plan: ExecutionPlan) -> dict:
+"""带监控的执行"""
+ execution_log = {
+"start_time": datetime.now(),
+"tasks": {},
+"status": "running"
+ }
+ completed_tasks = set()
+for task in plan.tasks:
+# 检查依赖是否完成
+ifnotall(dep in completed_tasks for dep in task.dependencies):
+ execution_log["status"] = "failed"
+ execution_log["error"] = f"任务{task.task_id}的依赖未完成"
+return execution_log
+# 执行任务
+ task_start = datetime.now()
+try:
+ result = self._execute_task(task)
+ execution_log["tasks"][task.task_id] = {
+"status": "completed",
+"duration": (datetime.now() - task_start).total_seconds(),
+"result": result
+ }
+ completed_tasks.add(task.task_id)
+except Exception as e:
