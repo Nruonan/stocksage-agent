@@ -5,6 +5,7 @@
 from fastapi import APIRouter, Query
 from app.services.stock_file_cache import get_stock_file_cache
 from app.services.quality_service import assess_cache_entry
+from app.services.quality_record_service import record_quality_check_safe
 from app.utils.response import success_response, error_response
 
 router = APIRouter(prefix="/cache", tags=["文件缓存"])
@@ -40,7 +41,9 @@ async def get_stock_cache_info(stock_code: str):
     quality = []
     for data_type in data_types:
         entry = fc.get(stock_code, data_type, max_age_hours=24 * 365)
-        quality.append(assess_cache_entry(entry, stock_code=stock_code, data_type=data_type))
+        item = assess_cache_entry(entry, stock_code=stock_code, data_type=data_type)
+        record_quality_check_safe(item, stock_code=stock_code)
+        quality.append(item)
     return success_response(data={
         "stock_code": stock_code,
         "cached_types": data_types,

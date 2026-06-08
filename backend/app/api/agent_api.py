@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.dependencies.auth import current_user_id, get_current_user
 from app.models.user import User
-from app.services import history_service, record_service
+from app.services import history_service, quality_record_service, record_service
 
 router = APIRouter(prefix="/agent", tags=["Agent分析"])
 logger = logging.getLogger(__name__)
@@ -97,6 +97,17 @@ def _save_analysis_artifact(run_id: int | None, title: str, content: str) -> Non
         logger.warning("保存分析产物失败: run=%s error=%s", run_id, exc)
 
 
+def _quality_context_event(stock_code: str) -> dict | None:
+    context = quality_record_service.build_quality_prompt_context(stock_code)
+    if not context:
+        return None
+    return {
+        "type": "status",
+        "stage": "quality_context",
+        "content": context,
+    }
+
+
 def _finish_analysis_run(run_id: int | None, status: str, error_message: str | None = None) -> None:
     if run_id is None:
         return
@@ -121,6 +132,11 @@ def iter_sentiment_analysis_ndjson(stock_code: str, stock_name: str, user_id: st
         _save_analysis_event(run_id, event_index, meta_event)
         event_index += 1
         yield json.dumps(meta_event, ensure_ascii=False) + "\n"
+    quality_event = _quality_context_event(stock_code)
+    if quality_event is not None:
+        _save_analysis_event(run_id, event_index, quality_event)
+        event_index += 1
+        yield json.dumps(quality_event, ensure_ascii=False) + "\n"
     try:
         from agents.agent_system import get_agent_system
 
@@ -162,6 +178,11 @@ def iter_data_analysis_ndjson(stock_code: str, stock_name: str, user_id: str = "
         _save_analysis_event(run_id, event_index, meta_event)
         event_index += 1
         yield json.dumps(meta_event, ensure_ascii=False) + "\n"
+    quality_event = _quality_context_event(stock_code)
+    if quality_event is not None:
+        _save_analysis_event(run_id, event_index, quality_event)
+        event_index += 1
+        yield json.dumps(quality_event, ensure_ascii=False) + "\n"
     try:
         from agents.agent_system import get_agent_system
 

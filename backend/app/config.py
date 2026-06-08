@@ -68,6 +68,7 @@ class Settings:
         if _mx_fix
         else (_PROJECT_ROOT / "backend" / "fixtures" / "mx_raw")
     )
+    QUALITY_RECORD_ENABLED: bool = os.getenv("QUALITY_RECORD_ENABLED", "true").lower() not in ("0", "false", "no")
 
     # =========================================================================
     # 项目服务配置

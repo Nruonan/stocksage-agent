@@ -24,6 +24,9 @@ SENTIMENT_PROMPT = """你是一位专业的金融舆情分析师，精通A股市
 def build_sentiment_task(stock_code: str, stock_name: str = "", cap_hint: Optional[int] = None) -> str:
     stock_label = f"{stock_name}({stock_code})" if stock_name else stock_code
     task = f"请搜索并分析股票 {stock_label} 的最新金融资讯、研究报告和公告，判断市场舆情趋势。"
+    quality_context = _quality_context(stock_code)
+    if quality_context:
+        task += f"\n\n{quality_context}"
     if cap_hint:
         task += f"\n\n硬性要求：最终答案不超过约 {cap_hint} 个汉字，简洁分条。"
     return task
@@ -70,3 +73,12 @@ def _cap(text: str, max_chars: Optional[int]) -> str:
     if not max_chars or max_chars <= 0 or len(text or "") <= max_chars:
         return text or ""
     return truncate_at_natural_boundary(text, max_chars, "\n\n…（已达字数上限）")
+
+
+def _quality_context(stock_code: str) -> str:
+    try:
+        from app.services.quality_record_service import build_quality_prompt_context
+
+        return build_quality_prompt_context(stock_code)
+    except Exception:
+        return ""

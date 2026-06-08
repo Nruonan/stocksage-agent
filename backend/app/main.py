@@ -49,6 +49,7 @@ from app.models.user import User  # noqa: F401 — 确保用户表创建
 from app.models.conversation import ConversationMessage, ConversationSession  # noqa: F401 — 确保会话表创建
 from app.models.analysis_run import AnalysisArtifact, AnalysisEvent, AnalysisRun  # noqa: F401 — 确保分析任务表创建
 from app.models.session_insight import SessionInsight  # noqa: F401 — 确保会话洞察表创建
+from app.models.quality import QualityCheckResult  # noqa: F401 — 确保质量检查记录表创建
 
 
 @asynccontextmanager

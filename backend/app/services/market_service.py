@@ -349,7 +349,7 @@ def get_stock_quote(code: str) -> dict:
 
     result = query_financial_data(query)
     if result.get("success"):
-        result = attach_financial_quality(result, data_type="quote", identifier=code)
+        result = attach_financial_quality(result, data_type="quote", identifier=code, record=False)
         fc.set(code, "quote", result)
     return attach_financial_quality(result, data_type="quote", identifier=code)
 
@@ -366,7 +366,7 @@ def get_stock_financial(code: str, indicators: str = "净利润 营业收入 净
     query = f"{code} {indicators}"
     result = query_financial_data(query)
     if result.get("success"):
-        result = attach_financial_quality(result, data_type="financial", identifier=code)
+        result = attach_financial_quality(result, data_type="financial", identifier=code, record=False)
         fc.set(code, "financial", result)
     return attach_financial_quality(result, data_type="financial", identifier=code)
 
@@ -383,7 +383,7 @@ def get_stock_profile(code: str) -> dict:
     query = f"{code} 公司简介 主营业务 成立时间 董事长 总股本"
     result = query_financial_data(query)
     if result.get("success"):
-        result = attach_financial_quality(result, data_type="profile", identifier=code)
+        result = attach_financial_quality(result, data_type="profile", identifier=code, record=False)
         fc.set(code, "profile", result)
     return attach_financial_quality(result, data_type="profile", identifier=code)
 
@@ -400,7 +400,7 @@ def get_stock_holders(code: str) -> dict:
     query = f"{code} 十大股东"
     result = query_financial_data(query)
     if result.get("success"):
-        result = attach_financial_quality(result, data_type="holders", identifier=code)
+        result = attach_financial_quality(result, data_type="holders", identifier=code, record=False)
         fc.set(code, "holders", result)
     return attach_financial_quality(result, data_type="holders", identifier=code)
 

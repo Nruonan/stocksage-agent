@@ -29,6 +29,9 @@ def build_data_task(stock_code: str, stock_name: str = "", cap_hint: Optional[in
 4. 公司基本概况
 
 请给出专业的数据分析报告。"""
+    quality_context = _quality_context(stock_code)
+    if quality_context:
+        task += f"\n\n{quality_context}"
     if cap_hint:
         task += f"\n\n硬性要求：最终答案不超过约 {cap_hint} 个汉字，简洁分条。"
     return task
@@ -75,3 +78,12 @@ def _cap(text: str, max_chars: Optional[int]) -> str:
     if not max_chars or max_chars <= 0 or len(text or "") <= max_chars:
         return text or ""
     return truncate_at_natural_boundary(text, max_chars, "\n\n…（已达字数上限）")
+
+
+def _quality_context(stock_code: str) -> str:
+    try:
+        from app.services.quality_record_service import build_quality_prompt_context
+
+        return build_quality_prompt_context(stock_code)
+    except Exception:
+        return ""

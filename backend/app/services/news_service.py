@@ -373,7 +373,7 @@ def analyze_sentiment(code: str) -> dict:
 
     cached = fc.get(code, "sentiment")
     if cached and cached.get("data") and cached["data"].get("success"):
-        return attach_news_quality(cached["data"], identifier=code)
+        return attach_news_quality(cached["data"], identifier=code, data_type="sentiment")
 
     base = search_stock_news(code)
     meta = base.get("_mx_meta")
@@ -390,7 +390,7 @@ def analyze_sentiment(code: str) -> dict:
         }
         if meta:
             out["_mx_meta"] = meta
-        return attach_news_quality(out, identifier=code)
+        return attach_news_quality(out, identifier=code, data_type="sentiment")
 
     items = base["items"]
     report_items = [i for i in items if i["info_type"] == "REPORT"]
@@ -409,4 +409,4 @@ def analyze_sentiment(code: str) -> dict:
         out["_mx_meta"] = meta
 
     fc.set(code, "sentiment", out)
-    return attach_news_quality(out, identifier=code)
+    return attach_news_quality(out, identifier=code, data_type="sentiment")
