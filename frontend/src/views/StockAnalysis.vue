@@ -91,6 +91,42 @@
         class="quality-alert"
       />
 
+      <div v-if="qualityIssues.length" class="quality-issues-panel">
+        <div class="quality-issues-header">
+          <div>
+            <div class="quality-issues-title">最近数据质量问题</div>
+            <div class="quality-issues-subtitle">{{ stockCode }} · 最近 7 天</div>
+          </div>
+          <el-button
+            size="small"
+            text
+            :loading="qualityIssuesLoading"
+            @click="loadQualityIssues(analysisLoadSeq)"
+          >
+            刷新
+          </el-button>
+        </div>
+        <div class="quality-issues-list">
+          <div
+            v-for="item in qualityIssues"
+            :key="item.id || `${item.data_type}-${item.created_at}`"
+            class="quality-issue-item"
+          >
+            <div class="quality-issue-main">
+              <el-tag :type="qualityStatusTagType(item.status)" size="small">
+                {{ qualityStatusLabel(item.status) }}
+              </el-tag>
+              <span class="quality-issue-type">{{ qualityDataTypeLabel(item.data_type) }}</span>
+              <span class="quality-issue-score">{{ Number(item.quality_score || 0) }} 分</span>
+            </div>
+            <div class="quality-issue-desc">{{ qualityIssueDescription(item) }}</div>
+            <div class="quality-issue-meta">
+              {{ item.source || 'unknown' }} · {{ formatQualityIssueTime(item.created_at) }}
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- 分析标签页 -->
       <el-tabs v-model="activeTab" type="border-card" class="analysis-tabs">
         <!-- lazy：仅首次进入该标签时才挂载内容，避免未选中的标签（如巴菲特）里的大按钮出现在布局最上方 -->
@@ -352,6 +388,8 @@ const activeTab = ref('chart')
 const quoteData = ref({ price: null, change: null, raw: null })
 const quoteExtracted = ref({})
 const qualityItems = ref([])
+const qualityIssues = ref([])
+const qualityIssuesLoading = ref(false)
 
 // 财务数据
 const finData = ref([])
@@ -466,6 +504,51 @@ const qualityNotice = computed(() => {
     description: warnings.length ? warnings.join('；') : '部分数据质量较低，请谨慎参考。',
   }
 })
+
+function qualityStatusLabel(status) {
+  const labels = {
+    usable: '可用',
+    degraded: '降级',
+    unusable: '不可用',
+  }
+  return labels[status] || status || '未知'
+}
+
+function qualityStatusTagType(status) {
+  if (status === 'unusable') return 'danger'
+  if (status === 'degraded') return 'warning'
+  return 'success'
+}
+
+function qualityDataTypeLabel(dataType) {
+  const labels = {
+    quote: '行情',
+    financial: '财务',
+    profile: '概况',
+    holders: '股东',
+    sentiment: '舆情',
+    news: '资讯',
+    cache: '缓存',
+    index: '指数',
+    sector: '板块',
+  }
+  return labels[dataType] || dataType || '数据'
+}
+
+function qualityIssueDescription(item) {
+  const warnings = Array.isArray(item?.warnings) ? item.warnings.filter(Boolean) : []
+  if (warnings.length) return warnings.slice(0, 2).join('；')
+  const codes = Array.isArray(item?.issue_codes) ? item.issue_codes.filter(Boolean) : []
+  if (codes.length) return codes.slice(0, 3).join(' / ')
+  return '该数据存在质量问题，请谨慎参考。'
+}
+
+function formatQualityIssueTime(value) {
+  if (!value) return '时间未知'
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return value
+  return d.toLocaleString()
+}
 
 // =========================================================================
 // ECharts 图表配置（当日五价快照连线，不是历史 K 线）
@@ -926,6 +1009,33 @@ function unwrapData(res) {
 /** 切换股票时递增，防止异步请求乱序覆盖 */
 let analysisLoadSeq = 0
 
+async function loadQualityIssues(seq = analysisLoadSeq) {
+  if (!stockCode.value || seq !== analysisLoadSeq) return
+  qualityIssuesLoading.value = true
+  try {
+    const res = await api
+      .get('/quality/issues', {
+        params: {
+          stock_code: stockCode.value,
+          days: 7,
+          limit: 6,
+        },
+      })
+      .catch(() => null)
+
+    if (seq !== analysisLoadSeq) return
+    if (res?.code === 0) {
+      qualityIssues.value = (res.data?.items || []).filter((item) => item.status !== 'usable')
+    } else {
+      qualityIssues.value = []
+    }
+  } finally {
+    if (seq === analysisLoadSeq) {
+      qualityIssuesLoading.value = false
+    }
+  }
+}
+
 /** 将行情接口结果写入头部与图表依赖的状态 */
 function applyQuotePayload(quoteRes) {
   if (quoteRes?.success) {
@@ -990,6 +1100,7 @@ async function loadSecondaryAnalysis(seq) {
   } finally {
     if (seq === analysisLoadSeq) {
       finLoading.value = false
+      loadQualityIssues(seq)
     }
   }
 }
@@ -1005,6 +1116,8 @@ async function loadAllData() {
   quoteData.value = { price: null, change: null, raw: null }
   quoteExtracted.value = {}
   qualityItems.value = []
+  qualityIssues.value = []
+  qualityIssuesLoading.value = false
   profileData.value = { company_name: '', entries: [] }
   holdersData.value = []
   finData.value = []
@@ -1025,6 +1138,7 @@ async function loadAllData() {
     if (seq !== analysisLoadSeq) return
 
     applyQuotePayload(quoteRes)
+    loadQualityIssues(seq)
   } finally {
     if (seq === analysisLoadSeq) {
       quoteLoading.value = false
@@ -1246,14 +1360,21 @@ onMounted(() => {
 /* 搜索区域 */
 .search-section {
   text-align: center;
-  padding: 60px 20px;
+  max-width: 760px;
+  margin: 48px auto 0;
+  padding: 42px 28px;
+  background: #ffffff;
+  border: 1px solid #dfe7f1;
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.06);
 }
 .search-section h2 {
-  font-size: 24px;
+  color: #111827;
+  font-size: 26px;
   margin-bottom: 8px;
 }
 .search-input {
-  max-width: 500px;
+  max-width: 540px;
   margin: 0 auto 20px;
 }
 .stock-examples {
@@ -1272,7 +1393,7 @@ onMounted(() => {
   padding: 0 4px;
 }
 .example-label {
-  color: #909399;
+  color: #64748b;
   font-size: 13px;
 }
 .example-tag {
@@ -1287,12 +1408,13 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 16px 20px;
+  gap: 16px;
+  padding: 18px 20px;
   background: #fff;
-  border-radius: 8px;
+  border: 1px solid #dfe7f1;
+  border-radius: 10px;
   margin-bottom: 16px;
-  box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.05);
 }
 .header-actions {
   display: flex;
@@ -1302,36 +1424,114 @@ onMounted(() => {
 }
 .header-info h2 {
   margin: 0;
-  font-size: 20px;
+  color: #111827;
+  font-size: 22px;
+  line-height: 1.35;
 }
 .stock-code {
   font-size: 14px;
-  color: #909399;
+  color: #64748b;
   font-weight: 400;
   margin-left: 8px;
 }
 .header-quote {
   text-align: center;
+  min-width: 118px;
+  padding: 6px 12px;
+  background: #f8fafc;
+  border: 1px solid #edf2f7;
+  border-radius: 10px;
 }
 .quote-price {
   font-size: 28px;
   font-weight: 700;
+  color: #111827;
   font-family: 'DIN', 'Helvetica Neue', monospace;
 }
 .quote-change {
   font-size: 16px;
   font-weight: 600;
 }
-.quote-change.up { color: #f56c6c; }
-.quote-change.down { color: #1ecd94; }
+.quote-change.up { color: #dc2626; }
+.quote-change.down { color: #0f766e; }
 
 .quality-alert {
   margin-bottom: 16px;
 }
 
+.quality-issues-panel {
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  background: #fff;
+  border: 1px solid #dfe7f1;
+  border-radius: 10px;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.04);
+}
+.quality-issues-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+.quality-issues-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #111827;
+}
+.quality-issues-subtitle {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #64748b;
+}
+.quality-issues-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+.quality-issue-item {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #edf2f7;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+.quality-issue-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.quality-issue-type {
+  font-size: 13px;
+  font-weight: 600;
+  color: #111827;
+}
+.quality-issue-score {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 12px;
+  color: #64748b;
+}
+.quality-issue-desc {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #475569;
+  word-break: break-word;
+}
+.quality-issue-meta {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
 /* 标签页 */
 .analysis-tabs {
-  box-shadow: 0 1px 4px rgba(0,0,0,0.06);
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.05);
+}
+.analysis-tabs :deep(.el-tabs__content) {
+  padding: 18px;
 }
 
 /* 图表：保证宽度参与布局，避免左侧画布被父级 clip */
@@ -1343,8 +1543,9 @@ onMounted(() => {
   width: 100%;
   min-width: 280px;
   background: #fff;
-  border-radius: 4px;
-  padding: 8px 4px 8px 8px;
+  border: 1px solid #edf2f7;
+  border-radius: 10px;
+  padding: 10px 6px 10px 10px;
   overflow: visible;
 }
 .quote-detail {
@@ -1361,13 +1562,13 @@ onMounted(() => {
 }
 .fin-label {
   font-size: 12px;
-  color: #909399;
+  color: #64748b;
   margin-bottom: 6px;
 }
 .fin-value {
   font-size: 20px;
   font-weight: 700;
-  color: #303133;
+  color: #111827;
   font-family: 'DIN', 'Helvetica Neue', monospace;
 }
 
@@ -1378,6 +1579,7 @@ onMounted(() => {
 .card-title {
   font-size: 15px;
   font-weight: 600;
+  color: #111827;
 }
 .profile-desc {
   width: 100%;
@@ -1392,7 +1594,7 @@ onMounted(() => {
 }
 .profile-value {
   font-size: 13px;
-  color: #606266;
+  color: #475569;
   line-height: 1.75;
 }
 
@@ -1431,12 +1633,14 @@ onMounted(() => {
   overflow-y: auto;
 }
 .sent-news-item {
-  padding: 10px 0;
-  border-bottom: 1px solid #f0f0f0;
+  padding: 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   cursor: pointer;
 }
 .sent-news-item:hover {
-  background: #f5f7fa;
+  background: #f8fafc;
+  border-color: #dfe7f1;
 }
 .sent-news-item:last-child { border-bottom: none; }
 .sent-news-title {
@@ -1448,7 +1652,7 @@ onMounted(() => {
   display: flex;
   gap: 12px;
   font-size: 11px;
-  color: #c0c4cc;
+  color: #94a3b8;
   align-items: center;
 }
 
@@ -1466,7 +1670,7 @@ onMounted(() => {
 .report-loading p {
   margin: 12px 0 4px;
   font-size: 15px;
-  color: #606266;
+  color: #475569;
 }
 .report-header {
   display: flex;
@@ -1474,7 +1678,7 @@ onMounted(() => {
   justify-content: space-between;
   margin-bottom: 20px;
   padding-bottom: 12px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid #edf2f7;
 }
 .report-header h3 {
   margin: 0;
@@ -1483,11 +1687,11 @@ onMounted(() => {
 .report-body {
   font-size: 14px;
   line-height: 1.9;
-  color: #303133;
+  color: #1f2937;
   padding: 0 20px;
 }
 .report-body :deep(strong) {
-  color: #409EFF;
+  color: #2563eb;
 }
 
 /* 巴菲特评估 */
@@ -1497,7 +1701,7 @@ onMounted(() => {
 .buffett-top-tip-row {
   margin-bottom: 14px;
   padding: 12px 14px;
-  background: #f5f7fa;
+  background: #f8fafc;
   border-radius: 8px;
 }
 .buffett-stream-wait {
@@ -1506,21 +1710,21 @@ onMounted(() => {
   justify-content: center;
   gap: 10px;
   padding: 28px;
-  color: #606266;
+  color: #475569;
 }
 .buffett-stream-wrap {
   margin-top: 12px;
 }
 .buffett-stream-label {
   font-size: 12px;
-  color: #909399;
+  color: #64748b;
   margin-bottom: 8px;
 }
 .buffett-stream-pre {
   margin: 0;
   padding: 14px;
-  background: #1e1e1e;
-  color: #d4d4d4;
+  background: #111827;
+  color: #e5e7eb;
   border-radius: 8px;
   font-size: 13px;
   line-height: 1.65;
@@ -1539,9 +1743,9 @@ onMounted(() => {
 .buffett-ai-wrap {
   margin-top: 20px;
   padding: 16px;
-  background: #fafafa;
-  border: 1px solid #e1f3d8;
-  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid #dfe7f1;
+  border-radius: 10px;
 }
 .buffett-ai-header {
   display: flex;
@@ -1551,7 +1755,7 @@ onMounted(() => {
   flex-wrap: wrap;
   margin-bottom: 12px;
   padding-bottom: 10px;
-  border-bottom: 1px solid #ebeef5;
+  border-bottom: 1px solid #edf2f7;
 }
 .buffett-ai-header-actions {
   display: flex;
@@ -1564,7 +1768,7 @@ onMounted(() => {
   font-weight: 600;
 }
 .buffett-ai-body :deep(h2) {
-  color: #2d8f47;
+  color: #0f766e;
 }
 .buffett-generate {
   padding: 40px 0;
@@ -1572,30 +1776,56 @@ onMounted(() => {
 .buffett-template-body {
   font-size: 14px;
   line-height: 1.9;
-  color: #303133;
+  color: #1f2937;
 }
 .buffett-template-body :deep(h2) {
   font-size: 18px;
   margin: 16px 0 10px;
-  color: #303133;
-  border-bottom: 1px solid #ebeef5;
+  color: #111827;
+  border-bottom: 1px solid #edf2f7;
   padding-bottom: 6px;
 }
 .buffett-template-body :deep(h3) {
   font-size: 16px;
   margin: 14px 0 8px;
-  color: #409eff;
+  color: #2563eb;
 }
 .buffett-template-body :deep(h4),
 .buffett-template-body :deep(h5) {
   font-size: 14px;
   margin: 10px 0 6px;
-  color: #606266;
+  color: #475569;
 }
 .buffett-template-body :deep(strong) {
-  color: #67c23a;
+  color: #0f766e;
 }
 .buffett-error-alert {
   margin-top: 16px;
+}
+
+@media (max-width: 900px) {
+  .stock-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .header-quote {
+    text-align: left;
+  }
+
+  .header-actions {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 768px) {
+  .search-section {
+    margin-top: 18px;
+    padding: 30px 16px;
+  }
+
+  .analysis-tabs :deep(.el-tabs__content) {
+    padding: 14px;
+  }
 }
 </style>

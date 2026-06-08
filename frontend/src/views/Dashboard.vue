@@ -42,6 +42,23 @@
           </template>
 
           <div v-loading="watchlistLoading">
+            <div v-if="qualityAlerts.length" class="quality-alert-strip">
+              <div class="quality-alert-strip-title">自选股数据质量提醒</div>
+              <div class="quality-alert-list">
+                <div
+                  v-for="item in qualityAlerts"
+                  :key="`${item.stock_code}-${item.data_type}-${item.alert_type}`"
+                  class="quality-alert-item"
+                >
+                  <el-tag :type="qualityAlertTagType(item.severity)" size="small">
+                    {{ item.title }}
+                  </el-tag>
+                  <span class="quality-alert-stock">{{ item.stock_code }}</span>
+                  <span class="quality-alert-message">{{ item.message }}</span>
+                </div>
+              </div>
+            </div>
+
             <!-- 有自选股时展示表格 -->
             <el-table
               v-if="watchlist.length > 0"
@@ -174,6 +191,7 @@ const indexLoading = ref(false)
 
 const watchlist = ref([])
 const watchlistLoading = ref(false)
+const qualityAlerts = ref([])
 
 const hotNews = ref([])
 const newsLoading = ref(false)
@@ -213,6 +231,7 @@ function writeDashboardSnapshot() {
         ts: Date.now(),
         indices: indices.value,
         watchlist: watchlist.value,
+        qualityAlerts: qualityAlerts.value,
         hotNews: hotNews.value,
       }),
     )
@@ -232,6 +251,7 @@ function clearDashboardSnapshot() {
 function applyDashboardSnapshot(o) {
   indices.value = o.indices
   watchlist.value = Array.isArray(o.watchlist) ? o.watchlist : []
+  qualityAlerts.value = Array.isArray(o.qualityAlerts) ? o.qualityAlerts : []
   hotNews.value = Array.isArray(o.hotNews) ? o.hotNews : []
 }
 
@@ -511,6 +531,12 @@ function parseWatchlistChangePct(raw) {
   return n != null && Number.isFinite(n) ? n : null
 }
 
+function qualityAlertTagType(severity) {
+  if (severity === 'high') return 'danger'
+  if (severity === 'medium') return 'warning'
+  return 'info'
+}
+
 // =========================================================================
 // 数据加载
 // =========================================================================
@@ -561,11 +587,35 @@ async function loadWatchlist() {
           change: zChange ?? '--',
         }
       })
+      await loadQualityAlertsForWatchlist()
+    } else {
+      qualityAlerts.value = []
     }
   } catch (e) {
     console.error('加载自选股失败:', e)
+    qualityAlerts.value = []
   } finally {
     watchlistLoading.value = false
+  }
+}
+
+async function loadQualityAlertsForWatchlist() {
+  const codes = watchlist.value.map((item) => item.code).filter(Boolean)
+  if (!codes.length) {
+    qualityAlerts.value = []
+    return
+  }
+  try {
+    const res = await api.get('/quality/alerts', {
+      params: {
+        stock_codes: codes.join(','),
+        days: 7,
+        limit: 8,
+      },
+    })
+    qualityAlerts.value = res.code === 0 ? (res.data?.items || []) : []
+  } catch {
+    qualityAlerts.value = []
   }
 }
 
@@ -689,12 +739,14 @@ onUnmounted(() => {
 }
 
 .page-header {
-  margin-bottom: 20px;
+  margin-bottom: 18px;
+  padding: 4px 0;
 }
 .page-header h2 {
   margin: 0 0 4px 0;
-  font-size: 20px;
-  color: #303133;
+  font-size: 22px;
+  color: #111827;
+  line-height: 1.35;
 }
 
 /* 指数卡片行 */
@@ -703,21 +755,32 @@ onUnmounted(() => {
 }
 
 .index-card {
-  text-align: center;
+  position: relative;
+  text-align: left;
   cursor: default;
+  overflow: hidden;
+}
+.index-card::before {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 3px;
+  height: 100%;
+  background: #2563eb;
+  content: '';
 }
 .index-card :deep(.el-card__body) {
-  padding: 20px 12px;
+  padding: 18px 16px;
 }
 .index-name {
   font-size: 13px;
-  color: #909399;
+  color: #64748b;
   margin-bottom: 8px;
 }
 .index-value {
   font-size: 22px;
   font-weight: 700;
-  color: #303133;
+  color: #111827;
   margin-bottom: 6px;
   font-family: 'DIN', 'Helvetica Neue', monospace;
 }
@@ -726,14 +789,14 @@ onUnmounted(() => {
   font-weight: 600;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 2px;
 }
 .index-change.up {
-  color: #f56c6c;
+  color: #dc2626;
 }
 .index-change.down {
-  color: #1ecd94;
+  color: #0f766e;
 }
 .change-icon {
   font-size: 12px;
@@ -757,7 +820,7 @@ onUnmounted(() => {
 .card-title {
   font-size: 15px;
   font-weight: 600;
-  color: #303133;
+  color: #111827;
 }
 .card-title-row {
   display: flex;
@@ -777,33 +840,75 @@ onUnmounted(() => {
   height: 100%;
 }
 
+.quality-alert-strip {
+  margin-bottom: 12px;
+  padding: 12px;
+  background: #f8fafc;
+  border: 1px solid #dfe7f1;
+  border-radius: 8px;
+}
+.quality-alert-strip-title {
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #111827;
+}
+.quality-alert-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 8px;
+}
+.quality-alert-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: #475569;
+}
+.quality-alert-stock {
+  flex-shrink: 0;
+  font-family: 'DIN', 'Helvetica Neue', monospace;
+  color: #111827;
+}
+.quality-alert-message {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 行情颜色 */
 .text-up {
-  color: #f56c6c;
+  color: #dc2626;
 }
 .text-down {
-  color: #1ecd94;
+  color: #0f766e;
 }
 
 /* 热点快讯列表 */
 .news-list {
   max-height: 480px;
+  padding-right: 4px;
   overflow-y: auto;
 }
 .news-item {
-  padding: 10px 0;
-  border-bottom: 1px solid #f0f0f0;
+  padding: 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
 }
 .news-item:last-child {
   border-bottom: none;
 }
 .news-item:hover {
-  background: #f5f7fa;
+  background: #f8fafc;
+  border-color: #dfe7f1;
 }
 .news-title {
   font-size: 13px;
-  color: #303133;
+  color: #111827;
   line-height: 1.5;
   margin-bottom: 6px;
   display: -webkit-box;
@@ -818,11 +923,32 @@ onUnmounted(() => {
 }
 .news-date {
   font-size: 11px;
-  color: #c0c4cc;
+  color: #94a3b8;
 }
 
 /* 表格点击样式 */
 .el-table tbody tr {
   cursor: pointer;
+}
+
+.watchlist-card :deep(.el-card__body),
+.news-card :deep(.el-card__body) {
+  padding: 14px 16px 16px;
+}
+
+@media (max-width: 1024px) {
+  .index-row :deep(.el-col),
+  .content-row :deep(.el-col) {
+    max-width: 100%;
+    flex: 0 0 100%;
+  }
+
+  .index-row :deep(.el-col) {
+    margin-bottom: 12px;
+  }
+
+  .content-row :deep(.el-col + .el-col) {
+    margin-top: 16px;
+  }
 }
 </style>
