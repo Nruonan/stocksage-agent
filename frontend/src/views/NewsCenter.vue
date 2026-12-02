@@ -209,7 +209,7 @@ export default { name: 'NewsCenter' }
  * 提供金融资讯搜索、热门资讯浏览、个股舆情分析功能。
  * 数据来源：后端 /api/v1/news
  */
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onActivated, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api from '@/api'
 import NewsDetailDrawer from '@/components/NewsDetailDrawer.vue'
@@ -315,7 +315,7 @@ const pieOption = computed(() => ({
       avoidLabelOverlap: false,
       itemStyle: {
         borderRadius: 4,
-        borderColor: '#fff',
+        borderColor: '#ffffff',
         borderWidth: 2,
       },
       label: { show: false },
@@ -325,8 +325,8 @@ const pieOption = computed(() => ({
       data: [
         { value: typeCounts.value['新闻'], name: '新闻', itemStyle: { color: '#67c23a' } },
         { value: typeCounts.value['研报'], name: '研报', itemStyle: { color: '#e6a23c' } },
-        { value: typeCounts.value['公告'], name: '公告', itemStyle: { color: '#909399' } },
-        { value: typeCounts.value['其他'], name: '其他', itemStyle: { color: '#409eff' } },
+        { value: typeCounts.value['公告'], name: '公告', itemStyle: { color: '#8b949e' } },
+        { value: typeCounts.value['其他'], name: '其他', itemStyle: { color: '#f0b90b' } },
       ].filter(d => d.value > 0),
     },
   ],
@@ -419,10 +419,8 @@ function applyFilter() {
 // =========================================================================
 // 生命周期
 // =========================================================================
-onMounted(() => {
-  // 默认加载热门资讯
-  loadHotNews()
-})
+onMounted(loadHotNews)
+onActivated(loadHotNews)
 </script>
 
 <style scoped>
@@ -432,11 +430,17 @@ onMounted(() => {
 }
 
 .page-header {
-  margin-bottom: 16px;
+  margin-bottom: 20px;
 }
 .page-header h2 {
   margin: 0 0 4px 0;
   font-size: 20px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.page-header .el-text {
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 /* 搜索卡片 */
@@ -501,14 +505,14 @@ onMounted(() => {
 }
 .news-list-item {
   padding: 12px 0;
-  border-bottom: 1px solid #f0f0f0;
+  border-bottom: 1px solid var(--line-soft);
   cursor: pointer;
 }
 .news-list-item:last-child {
   border-bottom: none;
 }
 .news-list-item:hover {
-  background: #f5f7fa;
+  background: var(--surface-muted);
 }
 .item-title {
   display: flex;
@@ -516,12 +520,12 @@ onMounted(() => {
   gap: 6px;
   font-size: 14px;
   font-weight: 500;
-  color: #303133;
+  color: var(--text-main);
   line-height: 1.5;
 }
 .item-content {
   font-size: 12px;
-  color: #909399;
+  color: var(--text-muted);
   margin-top: 6px;
   line-height: 1.6;
   display: -webkit-box;
@@ -534,7 +538,7 @@ onMounted(() => {
   gap: 12px;
   margin-top: 6px;
   font-size: 11px;
-  color: #c0c4cc;
+  color: var(--text-faint);
   align-items: center;
 }
 .item-rating {
@@ -560,7 +564,7 @@ onMounted(() => {
   align-items: center;
   gap: 4px;
   font-size: 12px;
-  color: #606266;
+  color: var(--text-regular);
 }
 .stat-dot {
   width: 10px;
@@ -570,8 +574,8 @@ onMounted(() => {
 }
 .news-dot { background: #67c23a; }
 .report-dot { background: #e6a23c; }
-.announce-dot { background: #909399; }
-.other-dot { background: #409eff; }
+.announce-dot { background: #8b949e; }
+.other-dot { background: #f0b90b; }
 
 .sentiment-stats {
   display: flex;

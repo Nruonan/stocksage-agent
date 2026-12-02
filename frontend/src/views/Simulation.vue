@@ -342,7 +342,7 @@ export default { name: 'Simulation' }
  * 提供模拟组合持仓管理、买卖下单、委托记录查询、一键撤单功能。
  * 数据来源：后端 /api/v1/simulation
  */
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onActivated } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 
@@ -430,7 +430,7 @@ const profitChartOption = computed(() => ({
       data: positions.value.map(p => ({
         value: p.profit_loss,
         itemStyle: {
-          color: p.profit_loss >= 0 ? '#f56c6c' : '#1ecd94',
+          color: p.profit_loss >= 0 ? '#0ecb81' : '#f6465d',
         },
       })),
       label: {
@@ -674,9 +674,8 @@ function handleTabChange(tab) {
 // =========================================================================
 // 生命周期
 // =========================================================================
-onMounted(() => {
-  refreshAll()
-})
+onMounted(refreshAll)
+onActivated(refreshAll)
 </script>
 
 <style scoped>
@@ -686,11 +685,13 @@ onMounted(() => {
 }
 
 .page-header {
-  margin-bottom: 16px;
+  margin-bottom: 20px;
 }
 .page-header h2 {
   margin: 0;
   font-size: 20px;
+  font-weight: 700;
+  color: var(--text-main);
 }
 
 /* 账户卡片 */
@@ -705,28 +706,28 @@ onMounted(() => {
 }
 .acct-label {
   font-size: 13px;
-  color: #909399;
+  color: var(--text-muted);
   margin-bottom: 8px;
 }
 .acct-value {
   font-size: 22px;
   font-weight: 700;
   font-family: 'DIN', 'Helvetica Neue', monospace;
-  color: #303133;
+  color: var(--text-main);
 }
 .acct-value.blue {
-  color: #409EFF;
+  color: var(--brand);
 }
 .acct-value.up {
-  color: #f56c6c;
+  color: var(--success);
 }
 .acct-value.down {
-  color: #1ecd94;
+  color: var(--danger);
 }
 
 /* 颜色 */
-.text-up { color: #f56c6c; font-weight: 600; }
-.text-down { color: #1ecd94; font-weight: 600; }
+.text-up { color: var(--success); font-weight: 600; }
+.text-down { color: var(--danger); font-weight: 600; }
 
 /* 主卡片 */
 .main-card {
@@ -740,7 +741,7 @@ onMounted(() => {
 
 /* 下单表单 */
 .order-form-card {
-  background: #fafafa;
+  background: var(--surface-muted);
 }
 .form-title {
   font-size: 15px;
@@ -762,6 +763,6 @@ onMounted(() => {
   justify-content: space-between;
   margin-bottom: 12px;
   font-size: 14px;
-  color: #606266;
+  color: var(--text-regular);
 }
 </style>

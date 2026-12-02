@@ -263,7 +263,7 @@ export default { name: 'PreferenceSettings' }
 </script>
 
 <script setup>
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onActivated, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import { usePreferencesStore } from '@/store/usePreferences'
@@ -447,12 +447,15 @@ async function handleClearInsight() {
   }
 }
 
-onMounted(async () => {
+async function loadAll() {
   await preferencesStore.fetchPreferences()
   await preferencesStore.fetchProfile()
   await loadInsight()
   syncForm()
-})
+}
+
+onMounted(loadAll)
+onActivated(loadAll)
 </script>
 
 <style scoped>
@@ -466,17 +469,19 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: 16px;
+  margin-bottom: 20px;
 }
 
 .page-header h2 {
   margin: 0;
-  font-size: 22px;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-main);
 }
 
 .profile-line {
-  margin-top: 6px;
-  color: #606266;
+  margin-top: 4px;
+  color: var(--text-muted);
   font-size: 13px;
 }
 
@@ -489,21 +494,21 @@ onMounted(async () => {
 .preferences-layout {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .settings-section {
-  padding: 16px;
-  background: #fff;
-  border: 1px solid #ebeef5;
-  border-radius: 8px;
+  padding: 20px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
 }
 
 .section-title {
   margin-bottom: 14px;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
-  color: #303133;
+  color: var(--text-main);
 }
 
 .section-head {
@@ -530,7 +535,7 @@ onMounted(async () => {
 
 .insight-summary {
   margin-bottom: 12px;
-  color: #303133;
+  color: var(--text-main);
   line-height: 1.6;
 }
 
@@ -544,7 +549,7 @@ onMounted(async () => {
 
 .insight-label,
 .insight-meta {
-  color: #909399;
+  color: var(--text-muted);
   font-size: 12px;
 }
 
@@ -566,7 +571,7 @@ onMounted(async () => {
 
 .unit {
   margin-left: 8px;
-  color: #606266;
+  color: var(--text-regular);
 }
 
 .tag-editor {
@@ -581,9 +586,9 @@ onMounted(async () => {
 }
 
 .advanced-collapse {
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
-  background: #fff;
+  background: var(--surface);
 }
 
 .advanced-collapse :deep(.el-collapse-item__header) {

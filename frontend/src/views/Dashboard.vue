@@ -27,127 +27,119 @@
       </el-col>
     </el-row>
 
-    <!-- 自选股 + 热点快讯 双栏 -->
-    <el-row :gutter="16" class="content-row">
-      <!-- 自选股动态 -->
-      <el-col :span="16">
-        <el-card shadow="hover" class="watchlist-card">
-          <template #header>
-            <div class="card-header">
-              <span class="card-title">自选股动态</span>
-              <el-button type="primary" link @click="$router.push('/analysis')">
-                查看更多 <el-icon><ArrowRight /></el-icon>
-              </el-button>
-            </div>
-          </template>
-
-          <div v-loading="watchlistLoading">
-            <div v-if="qualityAlerts.length" class="quality-alert-strip">
-              <div class="quality-alert-strip-title">自选股数据质量提醒</div>
-              <div class="quality-alert-list">
-                <div
-                  v-for="item in qualityAlerts"
-                  :key="`${item.stock_code}-${item.data_type}-${item.alert_type}`"
-                  class="quality-alert-item"
-                >
-                  <el-tag :type="qualityAlertTagType(item.severity)" size="small">
-                    {{ item.title }}
-                  </el-tag>
-                  <span class="quality-alert-stock">{{ item.stock_code }}</span>
-                  <span class="quality-alert-message">{{ item.message }}</span>
-                </div>
-              </div>
-            </div>
-
-            <!-- 有自选股时展示表格 -->
-            <el-table
-              v-if="watchlist.length > 0"
-              :data="watchlist"
-              stripe
-              style="width: 100%"
-              @row-click="(row) => $router.push(`/analysis/${row.code}`)"
-            >
-              <el-table-column prop="name" label="股票名称" width="140" />
-              <el-table-column prop="code" label="代码" width="100" />
-              <el-table-column prop="price" label="最新价" width="100" />
-              <el-table-column label="涨跌幅" width="100">
-                <template #default="{ row }">
-                  <span :class="parseFloat(row.change) >= 0 ? 'text-up' : 'text-down'">
-                    {{ row.change ?? '--' }}
-                  </span>
-                </template>
-              </el-table-column>
-              <el-table-column label="操作" width="120">
-                <template #default="{ row }">
-                  <el-button
-                    type="danger"
-                    link
-                    size="small"
-                    @click.stop="handleRemoveWatch(row)"
-                  >
-                    移除
-                  </el-button>
-                </template>
-              </el-table-column>
-            </el-table>
-
-            <!-- 无自选股时展示空状态 -->
-            <el-empty
-              v-else-if="!watchlistLoading"
-              description="暂无自选股"
-              :image-size="80"
-            >
-              <el-button type="primary" @click="$router.push('/screener')">
-                去选股
-              </el-button>
-            </el-empty>
+    <!-- 自选股 + 热点快讯 双栏，等高填满 -->
+    <div class="content-grid">
+      <el-card shadow="hover" class="watchlist-card">
+        <template #header>
+          <div class="card-header">
+            <span class="card-title">自选股动态</span>
+            <el-button type="primary" link @click="$router.push('/analysis')">
+              查看更多 <el-icon><ArrowRight /></el-icon>
+            </el-button>
           </div>
-        </el-card>
-      </el-col>
+        </template>
 
-      <!-- 热点快讯 -->
-      <el-col :span="8">
-        <el-card shadow="hover" class="news-card">
-          <template #header>
-            <div class="card-header">
-              <div class="card-title-row">
-                <span class="card-title">热点快讯</span>
-                <el-text size="small" type="info">点击条目查看全文</el-text>
-              </div>
-              <el-tag size="small" type="danger">实时</el-tag>
-            </div>
-          </template>
-
-          <div v-loading="newsLoading" class="news-list">
-            <el-empty
-              v-if="hotNews.length === 0 && !newsLoading"
-              description="暂无热门资讯"
-              :image-size="60"
-            />
-            <div
-              v-for="(item, idx) in hotNews"
-              :key="idx"
-              class="news-item"
-              role="button"
-              tabindex="0"
-              @click="openNewsDetail(item)"
-              @keyup.enter="openNewsDetail(item)"
-            >
-              <div class="news-title">{{ item.title }}</div>
-              <div class="news-meta">
-                <el-tag
-                  size="small"
-                  :type="item.info_type === 'REPORT' ? 'warning' : item.info_type === 'ANNOUNCEMENT' ? '' : 'success'"
-                >
-                  {{ item.info_type_cn || item.info_type }}
+        <div v-loading="watchlistLoading" class="card-body-fill">
+          <div v-if="qualityAlerts.length" class="quality-alert-strip">
+            <div class="quality-alert-strip-title">自选股数据质量提醒</div>
+            <div class="quality-alert-list">
+              <div
+                v-for="item in qualityAlerts"
+                :key="`${item.stock_code}-${item.data_type}-${item.alert_type}`"
+                class="quality-alert-item"
+              >
+                <el-tag :type="qualityAlertTagType(item.severity)" size="small">
+                  {{ item.title }}
                 </el-tag>
-                <span class="news-date">{{ item.date }}</span>
+                <span class="quality-alert-stock">{{ item.stock_code }}</span>
+                <span class="quality-alert-message">{{ item.message }}</span>
               </div>
             </div>
           </div>
-        </el-card>
-      </el-col>
-    </el-row>
+
+          <el-table
+            v-if="watchlist.length > 0"
+            :data="watchlist"
+            stripe
+            style="width: 100%"
+            @row-click="(row) => $router.push(`/analysis/${row.code}`)"
+          >
+            <el-table-column prop="name" label="股票名称" min-width="140" />
+            <el-table-column prop="code" label="代码" width="110" />
+            <el-table-column prop="price" label="最新价" width="110" />
+            <el-table-column label="涨跌幅" width="120">
+              <template #default="{ row }">
+                <span :class="parseFloat(row.change) >= 0 ? 'text-up' : 'text-down'">
+                  {{ row.change ?? '--' }}
+                </span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="100" align="right">
+              <template #default="{ row }">
+                <el-button
+                  type="danger"
+                  link
+                  size="small"
+                  @click.stop="handleRemoveWatch(row)"
+                >
+                  移除
+                </el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+
+          <el-empty
+            v-else-if="!watchlistLoading"
+            description="暂无自选股"
+            :image-size="90"
+          >
+            <el-button type="primary" @click="$router.push('/screener')">
+              去选股
+            </el-button>
+          </el-empty>
+        </div>
+      </el-card>
+
+      <el-card shadow="hover" class="news-card">
+        <template #header>
+          <div class="card-header">
+            <div class="card-title-row">
+              <span class="card-title">热点快讯</span>
+              <el-text size="small" type="info">点击查看全文</el-text>
+            </div>
+            <el-tag size="small" type="danger">实时</el-tag>
+          </div>
+        </template>
+
+        <div v-loading="newsLoading" class="news-list">
+          <el-empty
+            v-if="hotNews.length === 0 && !newsLoading"
+            description="暂无热门资讯"
+            :image-size="70"
+          />
+          <div
+            v-for="(item, idx) in hotNews"
+            :key="idx"
+            class="news-item"
+            role="button"
+            tabindex="0"
+            @click="openNewsDetail(item)"
+            @keyup.enter="openNewsDetail(item)"
+          >
+            <div class="news-title">{{ item.title }}</div>
+            <div class="news-meta">
+              <el-tag
+                size="small"
+                :type="item.info_type === 'REPORT' ? 'warning' : item.info_type === 'ANNOUNCEMENT' ? '' : 'success'"
+              >
+                {{ item.info_type_cn || item.info_type }}
+              </el-tag>
+              <span class="news-date">{{ item.date }}</span>
+            </div>
+          </div>
+        </div>
+      </el-card>
+    </div>
 
     <!-- 热点快讯：点击查看全文 / 原文链接 -->
     <NewsDetailDrawer v-model="newsDrawerVisible" :item="newsDetailItem" />
@@ -724,7 +716,10 @@ onMounted(() => {
 })
 
 onActivated(() => {
-  hydrateDashboard()
+  // 切回时强制全量拉取，跳过 10 分钟本地快照，保证接口重新加载
+  clearDashboardSnapshot()
+  consumeWatchlistRefreshPending()
+  loadDashboardParallel().then(() => writeDashboardSnapshot())
 })
 
 onUnmounted(() => {
@@ -739,14 +734,18 @@ onUnmounted(() => {
 }
 
 .page-header {
-  margin-bottom: 18px;
-  padding: 4px 0;
+  margin-bottom: 20px;
 }
 .page-header h2 {
   margin: 0 0 4px 0;
-  font-size: 22px;
-  color: #111827;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-main);
   line-height: 1.35;
+}
+.page-header .el-text {
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 /* 指数卡片行 */
@@ -759,56 +758,71 @@ onUnmounted(() => {
   text-align: left;
   cursor: default;
   overflow: hidden;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.index-card:hover {
+  transform: translateY(-3px);
 }
 .index-card::before {
   position: absolute;
   top: 0;
   left: 0;
-  width: 3px;
+  width: 4px;
   height: 100%;
-  background: #2563eb;
+  background: var(--brand);
   content: '';
 }
 .index-card :deep(.el-card__body) {
-  padding: 18px 16px;
+  padding: 20px 20px 18px;
 }
 .index-name {
   font-size: 13px;
-  color: #64748b;
-  margin-bottom: 8px;
+  color: var(--text-muted);
+  margin-bottom: 10px;
+  letter-spacing: 0.02em;
 }
 .index-value {
-  font-size: 22px;
-  font-weight: 700;
-  color: #111827;
-  margin-bottom: 6px;
-  font-family: 'DIN', 'Helvetica Neue', monospace;
+  font-size: 30px;
+  font-weight: 800;
+  color: var(--text-main);
+  margin-bottom: 10px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
 }
+/* 涨跌：币安式彩色胶囊徽标 */
 .index-change {
-  font-size: 14px;
-  font-weight: 600;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  justify-content: flex-start;
-  gap: 2px;
+  gap: 3px;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
 }
 .index-change.up {
-  color: #dc2626;
+  color: var(--success);
+  background: var(--success-bg);
 }
 .index-change.down {
-  color: #0f766e;
+  color: var(--danger);
+  background: var(--danger-bg);
 }
 .change-icon {
   font-size: 12px;
 }
 .change-unit {
   font-size: 12px;
-  font-weight: 400;
+  font-weight: 500;
 }
 
-/* 内容双栏 */
-.content-row {
-  align-items: flex-start;
+/* 内容双栏：等高填满 */
+.content-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
 }
 
 /* 卡片通用 */
@@ -820,7 +834,7 @@ onUnmounted(() => {
 .card-title {
   font-size: 15px;
   font-weight: 600;
-  color: #111827;
+  color: var(--text-main);
 }
 .card-title-row {
   display: flex;
@@ -837,21 +851,29 @@ onUnmounted(() => {
 
 .watchlist-card,
 .news-card {
+  display: flex;
+  flex-direction: column;
   height: 100%;
+  min-height: 460px;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.watchlist-card:hover,
+.news-card:hover {
+  transform: translateY(-2px);
 }
 
 .quality-alert-strip {
   margin-bottom: 12px;
   padding: 12px;
-  background: #f8fafc;
-  border: 1px solid #dfe7f1;
+  background: var(--surface-muted);
+  border: 1px solid var(--line);
   border-radius: 8px;
 }
 .quality-alert-strip-title {
   margin-bottom: 8px;
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--text-main);
 }
 .quality-alert-list {
   display: grid;
@@ -864,12 +886,12 @@ onUnmounted(() => {
   gap: 8px;
   min-width: 0;
   font-size: 12px;
-  color: #475569;
+  color: var(--text-regular);
 }
 .quality-alert-stock {
   flex-shrink: 0;
-  font-family: 'DIN', 'Helvetica Neue', monospace;
-  color: #111827;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
 }
 .quality-alert-message {
   min-width: 0;
@@ -878,22 +900,33 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 
-/* 行情颜色 */
+/* 行情颜色：表格涨跌幅胶囊 */
+.text-up,
+.text-down {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
 .text-up {
-  color: #dc2626;
+  color: var(--success);
+  background: var(--success-bg);
 }
 .text-down {
-  color: #0f766e;
+  color: var(--danger);
+  background: var(--danger-bg);
 }
 
 /* 热点快讯列表 */
 .news-list {
-  max-height: 480px;
+  flex: 1;
+  min-height: 0;
   padding-right: 4px;
   overflow-y: auto;
 }
 .news-item {
-  padding: 10px;
+  padding: 12px 10px;
   border: 1px solid transparent;
   border-radius: 8px;
   cursor: pointer;
@@ -903,12 +936,12 @@ onUnmounted(() => {
   border-bottom: none;
 }
 .news-item:hover {
-  background: #f8fafc;
-  border-color: #dfe7f1;
+  background: var(--surface-muted);
+  border-color: var(--line);
 }
 .news-title {
-  font-size: 13px;
-  color: #111827;
+  font-size: 15px;
+  color: var(--text-main);
   line-height: 1.5;
   margin-bottom: 6px;
   display: -webkit-box;
@@ -922,8 +955,8 @@ onUnmounted(() => {
   gap: 8px;
 }
 .news-date {
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 /* 表格点击样式 */
@@ -933,22 +966,35 @@ onUnmounted(() => {
 
 .watchlist-card :deep(.el-card__body),
 .news-card :deep(.el-card__body) {
-  padding: 14px 16px 16px;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 16px 18px 18px;
+}
+
+/* 自选股区域撑满卡片 */
+.card-body-fill {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
 }
 
 @media (max-width: 1024px) {
-  .index-row :deep(.el-col),
-  .content-row :deep(.el-col) {
+  .index-row :deep(.el-col) {
     max-width: 100%;
     flex: 0 0 100%;
-  }
-
-  .index-row :deep(.el-col) {
     margin-bottom: 12px;
   }
 
-  .content-row :deep(.el-col + .el-col) {
-    margin-top: 16px;
+  .content-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .watchlist-card,
+  .news-card {
+    min-height: 0;
   }
 }
 </style>

@@ -98,12 +98,12 @@ const renderedContent = computed(() => {
   align-items: center;
   gap: 8px;
   padding: 9px 12px;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
+  background: var(--brand-soft);
+  border: 1px solid rgba(240, 185, 11, 0.3);
   border-radius: 8px;
   margin-bottom: 12px;
   font-size: 13px;
-  color: #2563eb;
+  color: var(--brand);
 }
 
 .meta-info {
@@ -120,32 +120,32 @@ const renderedContent = computed(() => {
   flex-wrap: wrap;
   gap: 8px;
   font-size: 12px;
-  color: #64748b;
+  color: var(--text-muted);
 }
 
 .stock-name {
   font-size: 14px;
-  color: #111827;
+  color: var(--text-main);
   font-weight: 500;
 }
 
 .emotional-block {
   padding: 9px 12px;
-  background: #ecfdf5;
-  border: 1px solid #bbf7d0;
+  background: var(--success-bg);
+  border: 1px solid rgba(14, 203, 129, 0.3);
   border-radius: 8px;
   margin-bottom: 12px;
   font-size: 13px;
-  color: #047857;
+  color: var(--success);
   line-height: 1.6;
 }
 
 .content-block {
   padding: 16px;
   margin-bottom: 12px;
-  color: #1f2937;
-  background: #ffffff;
-  border: 1px solid #e2e8f0;
+  color: var(--text-main);
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
   border-radius: 10px;
   line-height: 1.8;
   font-size: 14px;
@@ -153,7 +153,7 @@ const renderedContent = computed(() => {
 
 .content-block :deep(h2) {
   padding-bottom: 6px;
-  border-bottom: 1px solid #edf2f7;
+  border-bottom: 1px solid var(--line-soft);
   font-size: 17px;
   margin: 16px 0 10px;
 }
@@ -162,15 +162,15 @@ const renderedContent = computed(() => {
 .content-block :deep(ul), .content-block :deep(ol) { padding-left: 20px; }
 .content-block :deep(li) { margin: 4px 0; }
 .content-block :deep(code) {
-  color: #be123c;
-  background: #f8fafc;
+  color: var(--danger);
+  background: var(--surface-muted);
   padding: 2px 5px;
   border-radius: 4px;
   font-size: 12px;
 }
 .content-block :deep(pre) {
-  color: #e5e7eb;
-  background: #111827;
+  color: var(--text-main);
+  background: var(--app-bg);
   padding: 12px;
   border-radius: 8px;
   overflow-x: auto;
@@ -186,7 +186,7 @@ const renderedContent = computed(() => {
   flex-wrap: wrap;
   gap: 8px;
   padding-top: 12px;
-  border-top: 1px solid #edf2f7;
+  border-top: 1px solid var(--line-soft);
 }
 
 @media (max-width: 768px) {
@@ -199,3 +199,4 @@ const renderedContent = computed(() => {
   }
 }
 </style>
+

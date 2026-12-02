@@ -318,7 +318,7 @@ export default { name: 'StockAnalysis' }
  * 提供个股深度分析功能：行情图表、财务数据、舆情分析、AI分析报告。
  * 路由参数 :code 可选，未指定时显示搜索框。
  */
-import { ref, computed, watch, onMounted } from 'vue'
+import { ref, computed, watch, onMounted, onActivated } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Star, MagicStick, Download } from '@element-plus/icons-vue'
@@ -589,7 +589,7 @@ const chartOption = computed(() => {
       text: stockCode.value ? `${stockName.value || stockCode.value} 当日价位快照` : '',
       subtext: '由开盘/高/低/收/昨收组成的截面数据，非历史走势；缺字段时可能接近平线',
       left: 'center',
-      subtextStyle: { fontSize: 11, color: '#909399' },
+      subtextStyle: { fontSize: 11, color: '#8b949e' },
     },
     toolbox: {
       feature: {
@@ -618,7 +618,7 @@ const chartOption = computed(() => {
           silent: true,
           data: [{ type: 'average', name: '五价均值' }],
         },
-        itemStyle: { color: '#409EFF' },
+        itemStyle: { color: '#f0b90b' },
         areaStyle: {
           color: {
             type: 'linear',
@@ -627,8 +627,8 @@ const chartOption = computed(() => {
             x2: 0,
             y2: 1,
             colorStops: [
-              { offset: 0, color: 'rgba(64,158,255,0.3)' },
-              { offset: 1, color: 'rgba(64,158,255,0.02)' },
+              { offset: 0, color: 'rgba(240,185,11,0.3)' },
+              { offset: 1, color: 'rgba(240,185,11,0.02)' },
             ],
           },
         },
@@ -1341,14 +1341,17 @@ watch(() => route.params.code, (newCode) => {
 // =========================================================================
 // 生命周期
 // =========================================================================
-onMounted(() => {
-  // 从路由参数获取初始股票代码
+// 按当前路由参数加载数据（首次进入与激活复用）
+function loadFromRoute() {
   if (route.params.code) {
     stockCode.value = route.params.code
     searchInput.value = route.params.code
     loadAllData()
   }
-})
+}
+
+onMounted(loadFromRoute)
+onActivated(loadFromRoute)
 </script>
 
 <style scoped>
@@ -1363,14 +1366,15 @@ onMounted(() => {
   max-width: 760px;
   margin: 48px auto 0;
   padding: 42px 28px;
-  background: #ffffff;
-  border: 1px solid #dfe7f1;
-  border-radius: 10px;
-  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.06);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
 }
 .search-section h2 {
-  color: #111827;
-  font-size: 26px;
+  color: var(--text-main);
+  font-size: 24px;
+  font-weight: 700;
   margin-bottom: 8px;
 }
 .search-input {
@@ -1393,7 +1397,7 @@ onMounted(() => {
   padding: 0 4px;
 }
 .example-label {
-  color: #64748b;
+  color: var(--text-muted);
   font-size: 13px;
 }
 .example-tag {
@@ -1410,11 +1414,11 @@ onMounted(() => {
   justify-content: space-between;
   gap: 16px;
   padding: 18px 20px;
-  background: #fff;
-  border: 1px solid #dfe7f1;
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
   margin-bottom: 16px;
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3);
 }
 .header-actions {
   display: flex;
@@ -1424,13 +1428,14 @@ onMounted(() => {
 }
 .header-info h2 {
   margin: 0;
-  color: #111827;
-  font-size: 22px;
+  color: var(--text-main);
+  font-size: 20px;
+  font-weight: 700;
   line-height: 1.35;
 }
 .stock-code {
   font-size: 14px;
-  color: #64748b;
+  color: var(--text-muted);
   font-weight: 400;
   margin-left: 8px;
 }
@@ -1438,22 +1443,22 @@ onMounted(() => {
   text-align: center;
   min-width: 118px;
   padding: 6px 12px;
-  background: #f8fafc;
-  border: 1px solid #edf2f7;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-soft);
   border-radius: 10px;
 }
 .quote-price {
   font-size: 28px;
   font-weight: 700;
-  color: #111827;
+  color: var(--text-main);
   font-family: 'DIN', 'Helvetica Neue', monospace;
 }
 .quote-change {
   font-size: 16px;
   font-weight: 600;
 }
-.quote-change.up { color: #dc2626; }
-.quote-change.down { color: #0f766e; }
+.quote-change.up { color: var(--success); }
+.quote-change.down { color: var(--danger); }
 
 .quality-alert {
   margin-bottom: 16px;
@@ -1462,10 +1467,10 @@ onMounted(() => {
 .quality-issues-panel {
   margin-bottom: 16px;
   padding: 14px 16px;
-  background: #fff;
-  border: 1px solid #dfe7f1;
-  border-radius: 10px;
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.04);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
 }
 .quality-issues-header {
   display: flex;
@@ -1477,12 +1482,12 @@ onMounted(() => {
 .quality-issues-title {
   font-size: 14px;
   font-weight: 600;
-  color: #111827;
+  color: var(--text-main);
 }
 .quality-issues-subtitle {
   margin-top: 2px;
   font-size: 12px;
-  color: #64748b;
+  color: var(--text-muted);
 }
 .quality-issues-list {
   display: grid;
@@ -1492,9 +1497,9 @@ onMounted(() => {
 .quality-issue-item {
   min-width: 0;
   padding: 10px 12px;
-  border: 1px solid #edf2f7;
+  border: 1px solid var(--line-soft);
   border-radius: 8px;
-  background: #f8fafc;
+  background: var(--surface-muted);
 }
 .quality-issue-main {
   display: flex;
@@ -1505,30 +1510,30 @@ onMounted(() => {
 .quality-issue-type {
   font-size: 13px;
   font-weight: 600;
-  color: #111827;
+  color: var(--text-main);
 }
 .quality-issue-score {
   margin-left: auto;
   flex-shrink: 0;
   font-size: 12px;
-  color: #64748b;
+  color: var(--text-muted);
 }
 .quality-issue-desc {
   margin-top: 6px;
   font-size: 12px;
   line-height: 1.6;
-  color: #475569;
+  color: var(--text-regular);
   word-break: break-word;
 }
 .quality-issue-meta {
   margin-top: 4px;
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--text-muted);
 }
 
 /* 标签页 */
 .analysis-tabs {
-  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.05);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3);
 }
 .analysis-tabs :deep(.el-tabs__content) {
   padding: 18px;
@@ -1542,8 +1547,8 @@ onMounted(() => {
 .chart-container {
   width: 100%;
   min-width: 280px;
-  background: #fff;
-  border: 1px solid #edf2f7;
+  background: var(--surface);
+  border: 1px solid var(--line-soft);
   border-radius: 10px;
   padding: 10px 6px 10px 10px;
   overflow: visible;
@@ -1562,13 +1567,13 @@ onMounted(() => {
 }
 .fin-label {
   font-size: 12px;
-  color: #64748b;
+  color: var(--text-muted);
   margin-bottom: 6px;
 }
 .fin-value {
   font-size: 20px;
   font-weight: 700;
-  color: #111827;
+  color: var(--text-main);
   font-family: 'DIN', 'Helvetica Neue', monospace;
 }
 
@@ -1579,7 +1584,7 @@ onMounted(() => {
 .card-title {
   font-size: 15px;
   font-weight: 600;
-  color: #111827;
+  color: var(--text-main);
 }
 .profile-desc {
   width: 100%;
@@ -1594,7 +1599,7 @@ onMounted(() => {
 }
 .profile-value {
   font-size: 13px;
-  color: #475569;
+  color: var(--text-regular);
   line-height: 1.75;
 }
 
@@ -1639,8 +1644,8 @@ onMounted(() => {
   cursor: pointer;
 }
 .sent-news-item:hover {
-  background: #f8fafc;
-  border-color: #dfe7f1;
+  background: var(--surface-muted);
+  border-color: var(--line);
 }
 .sent-news-item:last-child { border-bottom: none; }
 .sent-news-title {
@@ -1652,7 +1657,7 @@ onMounted(() => {
   display: flex;
   gap: 12px;
   font-size: 11px;
-  color: #94a3b8;
+  color: var(--text-muted);
   align-items: center;
 }
 
@@ -1670,7 +1675,7 @@ onMounted(() => {
 .report-loading p {
   margin: 12px 0 4px;
   font-size: 15px;
-  color: #475569;
+  color: var(--text-regular);
 }
 .report-header {
   display: flex;
@@ -1678,7 +1683,7 @@ onMounted(() => {
   justify-content: space-between;
   margin-bottom: 20px;
   padding-bottom: 12px;
-  border-bottom: 1px solid #edf2f7;
+  border-bottom: 1px solid var(--line-soft);
 }
 .report-header h3 {
   margin: 0;
@@ -1687,11 +1692,11 @@ onMounted(() => {
 .report-body {
   font-size: 14px;
   line-height: 1.9;
-  color: #1f2937;
+  color: var(--text-regular);
   padding: 0 20px;
 }
 .report-body :deep(strong) {
-  color: #2563eb;
+  color: var(--brand);
 }
 
 /* 巴菲特评估 */
@@ -1701,7 +1706,7 @@ onMounted(() => {
 .buffett-top-tip-row {
   margin-bottom: 14px;
   padding: 12px 14px;
-  background: #f8fafc;
+  background: var(--surface-muted);
   border-radius: 8px;
 }
 .buffett-stream-wait {
@@ -1710,21 +1715,21 @@ onMounted(() => {
   justify-content: center;
   gap: 10px;
   padding: 28px;
-  color: #475569;
+  color: var(--text-regular);
 }
 .buffett-stream-wrap {
   margin-top: 12px;
 }
 .buffett-stream-label {
   font-size: 12px;
-  color: #64748b;
+  color: var(--text-muted);
   margin-bottom: 8px;
 }
 .buffett-stream-pre {
   margin: 0;
   padding: 14px;
-  background: #111827;
-  color: #e5e7eb;
+  background: var(--text-main);
+  color: var(--text-main);
   border-radius: 8px;
   font-size: 13px;
   line-height: 1.65;
@@ -1735,7 +1740,7 @@ onMounted(() => {
 }
 .buffett-stream-caret {
   animation: buffett-caret-blink 1s step-end infinite;
-  color: #67c23a;
+  color: var(--success);
 }
 @keyframes buffett-caret-blink {
   50% { opacity: 0; }
@@ -1743,8 +1748,8 @@ onMounted(() => {
 .buffett-ai-wrap {
   margin-top: 20px;
   padding: 16px;
-  background: #ffffff;
-  border: 1px solid #dfe7f1;
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: 10px;
 }
 .buffett-ai-header {
@@ -1755,7 +1760,7 @@ onMounted(() => {
   flex-wrap: wrap;
   margin-bottom: 12px;
   padding-bottom: 10px;
-  border-bottom: 1px solid #edf2f7;
+  border-bottom: 1px solid var(--line-soft);
 }
 .buffett-ai-header-actions {
   display: flex;
@@ -1768,7 +1773,7 @@ onMounted(() => {
   font-weight: 600;
 }
 .buffett-ai-body :deep(h2) {
-  color: #0f766e;
+  color: var(--danger);
 }
 .buffett-generate {
   padding: 40px 0;
@@ -1776,28 +1781,28 @@ onMounted(() => {
 .buffett-template-body {
   font-size: 14px;
   line-height: 1.9;
-  color: #1f2937;
+  color: var(--text-regular);
 }
 .buffett-template-body :deep(h2) {
   font-size: 18px;
   margin: 16px 0 10px;
-  color: #111827;
-  border-bottom: 1px solid #edf2f7;
+  color: var(--text-main);
+  border-bottom: 1px solid var(--line-soft);
   padding-bottom: 6px;
 }
 .buffett-template-body :deep(h3) {
   font-size: 16px;
   margin: 14px 0 8px;
-  color: #2563eb;
+  color: var(--brand);
 }
 .buffett-template-body :deep(h4),
 .buffett-template-body :deep(h5) {
   font-size: 14px;
   margin: 10px 0 6px;
-  color: #475569;
+  color: var(--text-regular);
 }
 .buffett-template-body :deep(strong) {
-  color: #0f766e;
+  color: var(--brand);
 }
 .buffett-error-alert {
   margin-top: 16px;

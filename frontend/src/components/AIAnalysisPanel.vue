@@ -270,8 +270,8 @@ function showHistory() {
   min-height: 280px;
   padding: 34px 20px;
   text-align: center;
-  background: #f8fafc;
-  border: 1px dashed #cbd5e1;
+  background: var(--surface-muted);
+  border: 1px dashed var(--line);
   border-radius: 10px;
 }
 
@@ -282,23 +282,23 @@ function showHistory() {
   width: 54px;
   height: 54px;
   margin-bottom: 14px;
-  color: #2563eb;
-  background: #eff6ff;
-  border: 1px solid #bfdbfe;
+  color: var(--brand);
+  background: var(--brand-soft);
+  border: 1px solid rgba(240, 185, 11, 0.3);
   border-radius: 14px;
   font-size: 26px;
 }
 
 .start-copy h3 {
   margin: 0 0 8px;
-  color: #111827;
+  color: var(--text-main);
   font-size: 17px;
   line-height: 1.35;
 }
 
 .desc {
   max-width: 560px;
-  color: #64748b;
+  color: var(--text-muted);
   font-size: 14px;
   margin-bottom: 20px;
   line-height: 1.6;
@@ -315,7 +315,7 @@ function showHistory() {
   gap: 8px;
   margin-top: 12px;
   padding-top: 12px;
-  border-top: 1px solid #edf2f7;
+  border-top: 1px solid var(--line-soft);
 }
 
 @media (max-width: 768px) {

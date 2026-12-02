@@ -123,7 +123,7 @@ async function openOriginalUrl() {
 .drawer-header-text {
   font-size: 15px;
   font-weight: 600;
-  color: #303133;
+  color: var(--text-main);
   line-height: 1.45;
   padding-right: 8px;
 }
@@ -139,7 +139,7 @@ async function openOriginalUrl() {
 }
 .meta-piece {
   font-size: 12px;
-  color: #909399;
+  color: var(--text-muted);
 }
 .mb-3 {
   margin-bottom: 12px;
@@ -147,7 +147,7 @@ async function openOriginalUrl() {
 .body-text {
   font-size: 14px;
   line-height: 1.75;
-  color: #606266;
+  color: var(--text-regular);
   white-space: pre-wrap;
   word-break: break-word;
   padding-right: 8px;
@@ -155,7 +155,7 @@ async function openOriginalUrl() {
 .link-row {
   margin-top: 16px;
   padding-top: 12px;
-  border-top: 1px solid #ebeef5;
+  border-top: 1px solid var(--line-soft);
 }
 .open-original-btn {
   width: 100%;

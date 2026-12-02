@@ -203,7 +203,7 @@ export default { name: 'StockScreener' }
  * 支持自然语言选股条件输入，快捷标签，条件参考，结果展示与多股对比。
  * 数据来源：后端 /api/v1/screener
  */
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onActivated, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import api from '@/api'
@@ -363,9 +363,8 @@ async function handleAddWatchlistRow(row) {
 // =========================================================================
 // 生命周期
 // =========================================================================
-onMounted(() => {
-  loadConditions()
-})
+onMounted(loadConditions)
+onActivated(loadConditions)
 </script>
 
 <style scoped>
@@ -375,11 +374,17 @@ onMounted(() => {
 }
 
 .page-header {
-  margin-bottom: 16px;
+  margin-bottom: 20px;
 }
 .page-header h2 {
   margin: 0 0 4px 0;
   font-size: 20px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.page-header .el-text {
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 /* 筛选面板 */
@@ -405,7 +410,7 @@ onMounted(() => {
 }
 .tags-label {
   font-size: 12px;
-  color: #909399;
+  color: var(--text-muted);
 }
 .quick-tag {
   cursor: pointer;
@@ -429,8 +434,8 @@ onMounted(() => {
   font-size: 12px;
 }
 .example-tag:hover {
-  color: #409EFF;
-  border-color: #409EFF;
+  color: var(--brand);
+  border-color: var(--brand);
 }
 
 .toggle-ref {

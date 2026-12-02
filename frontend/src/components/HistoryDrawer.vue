@@ -1,5 +1,48 @@
 <template>
-  <el-drawer v-model="visible" :title="title" size="500px" @open="loadHistory">
+  <!-- inline 模式：右侧常驻面板；否则为抽屉 -->
+  <div v-if="inline" class="history-inline-panel">
+    <div class="history-search">
+      <el-input
+        v-model="searchQuery"
+        placeholder="搜索对话"
+        clearable
+        @keyup.enter="runSearch"
+        @clear="loadHistory"
+      />
+    </div>
+    <div v-if="$slots.action" class="history-inline-action">
+      <slot name="action" />
+    </div>
+    <div class="history-inline-label">历史对话</div>
+    <div v-loading="loading" class="history-inline-body">
+      <div v-if="items.length === 0 && !loading" class="empty">
+        {{ searchMode ? '未找到匹配结果' : '暂无历史记录' }}
+      </div>
+      <!-- 只展示标题，点击继续该会话 -->
+      <div
+        v-for="item in items"
+        :key="itemKey(item)"
+        :class="['history-title-item', { 'is-active': isActiveItem(item) }]"
+        role="button"
+        tabindex="0"
+        @click="handlePick(item)"
+        @keyup.enter="handlePick(item)"
+      >
+        <span class="history-title-text">
+          {{ item.title || item.stock_name || item.stock_code || '未命名对话' }}
+        </span>
+        <el-icon
+          v-if="canDeleteItem(item)"
+          class="history-title-del"
+          @click.stop="deleteItem(item.id || item.source_id)"
+        >
+          <Delete />
+        </el-icon>
+      </div>
+    </div>
+  </div>
+
+  <el-drawer v-else v-model="visible" :title="title" size="500px" @open="loadHistory">
     <div class="history-search">
       <el-input
         v-model="searchQuery"
@@ -17,7 +60,6 @@
       <div v-if="items.length === 0 && !loading" class="empty">
         {{ searchMode ? '未找到匹配结果' : '暂无历史记录' }}
       </div>
-
       <div v-for="item in items" :key="itemKey(item)" class="history-item">
         <div class="item-header">
           <el-tag :type="typeTag(item.type || item.analysis_type)" size="small">
@@ -50,7 +92,6 @@
         </div>
       </div>
     </div>
-
     <el-dialog v-model="detailVisible" :title="detailTitle" width="700px">
       <div class="detail-content" v-html="detailContent"></div>
     </el-dialog>
@@ -62,13 +103,17 @@ export default { name: 'HistoryDrawer' }
 </script>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Delete } from '@element-plus/icons-vue'
 import api from '@/api'
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
   type: { type: String, default: '' },
+  inline: { type: Boolean, default: false },
+  /** 当前会话 id，用于高亮选中的历史项 */
+  activeId: { type: [String, Number], default: '' },
 })
 
 const emit = defineEmits(['update:visible', 'session-selected'])
@@ -85,7 +130,15 @@ const detailTitle = ref('')
 const detailContent = ref('')
 const searchQuery = ref('')
 const searchMode = ref(false)
+/** 当前高亮的会话项，点击立即生效，会话加载成功后由 activeId 同步 */
+const activeKey = ref(String(props.activeId || ''))
 
+watch(
+  () => props.activeId,
+  (v) => {
+    activeKey.value = v ? String(v) : ''
+  }
+)
 const title = computed(() => {
   const labels = {
     sentiment: '舆情分析历史',
@@ -96,6 +149,10 @@ const title = computed(() => {
   return labels[props.type] || '分析历史记录'
 })
 
+// inline 模式挂载即加载；抽屉模式由 @open 触发
+onMounted(() => {
+  if (props.inline) loadHistory()
+})
 async function loadHistory() {
   searchMode.value = false
   loading.value = true
@@ -168,6 +225,15 @@ function itemKey(item) {
   return `${item.source_type || 'history'}-${item.id || item.source_id}`
 }
 
+/** 会话项的会话 id（需与 ChatAssistant 的 sessionId 对齐，用于高亮） */
+function itemSessionId(item) {
+  return String(item.extra?.session_id || item.source_id || item.id || '')
+}
+
+function isActiveItem(item) {
+  return !!activeKey.value && itemSessionId(item) === activeKey.value
+}
+
 function canDeleteItem(item) {
   if (item.source_type === 'conversation_session') return false
   return !searchMode.value || item.source_type === 'history'
@@ -236,14 +302,24 @@ async function loadSessionDetail(item) {
   return res.data
 }
 
+/** 点击历史项：先立即高亮，再加载会话；失败则回退到原选中项 */
+async function handlePick(item) {
+  const prev = activeKey.value
+  activeKey.value = itemSessionId(item)
+  const ok = await resumeSession(item)
+  if (!ok) activeKey.value = prev
+}
+
 async function resumeSession(item) {
   try {
     const data = await loadSessionDetail(item)
     emit('session-selected', data)
     visible.value = false
+    return true
   } catch (e) {
     console.error('恢复会话失败:', e)
     ElMessage.error('恢复会话失败')
+    return false
   }
 }
 
@@ -277,9 +353,9 @@ async function deleteItem(id) {
 <style scoped>
 .empty {
   text-align: center;
-  color: #c0c4cc;
+  color: var(--text-faint);
   padding: 40px 0;
-  font-size: 14px;
+  font-size: 15px;
 }
 
 .history-search {
@@ -289,9 +365,9 @@ async function deleteItem(id) {
 .history-item {
   padding: 12px;
   margin-bottom: 8px;
-  background: #fafafa;
+  background: var(--surface-muted);
   border-radius: 6px;
-  border: 1px solid #ebeef5;
+  border: 1px solid var(--line-soft);
 }
 
 .item-header {
@@ -304,6 +380,7 @@ async function deleteItem(id) {
 .item-title {
   font-weight: 500;
   font-size: 14px;
+  color: var(--text-main);
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -312,12 +389,12 @@ async function deleteItem(id) {
 
 .item-date {
   font-size: 12px;
-  color: #c0c4cc;
+  color: var(--text-faint);
 }
 
 .item-preview {
   font-size: 13px;
-  color: #606266;
+  color: var(--text-muted);
   line-height: 1.5;
   max-height: 60px;
   overflow: hidden;
@@ -334,5 +411,121 @@ async function deleteItem(id) {
   overflow-y: auto;
   line-height: 1.8;
   font-size: 14px;
+  color: var(--text-regular);
+}
+
+/* 左侧常驻历史面板（DeepSeek 风浅灰侧栏） */
+.history-inline-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  /* 毛玻璃侧栏 */
+  background: rgba(255, 255, 255, 0.52);
+  backdrop-filter: blur(22px) saturate(180%);
+  -webkit-backdrop-filter: blur(22px) saturate(180%);
+  border-right: 1px solid rgba(255, 255, 255, 0.7);
+  box-shadow: inset -1px 0 0 rgba(15, 23, 42, 0.05);
+  padding: 16px 12px 10px;
+  overflow: hidden;
+}
+
+.history-search :deep(.el-input__wrapper) {
+  min-height: 42px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+
+.history-search :deep(.el-input__inner) {
+  font-size: 15px;
+}
+
+.history-search :deep(.el-input__wrapper.is-focus) {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.18);
+}
+
+.history-inline-action {
+  margin-top: 12px;
+}
+
+.history-inline-label {
+  padding: 18px 8px 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #8a8f99;
+  letter-spacing: 0.02em;
+}
+
+.history-inline-body {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.history-inline-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.history-inline-body::-webkit-scrollbar-thumb {
+  background: #dcdfe4;
+  border-radius: 999px;
+}
+
+.history-inline-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 会话列表项：只显示标题，点击继续对话 */
+.history-title-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 9px;
+  margin-bottom: 2px;
+  border-radius: 8px;
+  font-size: 15px;
+  color: #3f4451;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s, transform 0.08s;
+}
+
+.history-title-item:hover {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+/* 选中态：金色高亮 + 左侧强调条，点击有明确反馈 */
+.history-title-item.is-active {
+  color: #7a5c02;
+  background: linear-gradient(90deg, rgba(240, 185, 11, 0.3), rgba(240, 185, 11, 0.1));
+  box-shadow: inset 0 0 0 1px rgba(240, 185, 11, 0.45), inset 3px 0 0 var(--brand);
+  font-weight: 600;
+}
+
+.history-title-item:active {
+  transform: scale(0.985);
+}
+
+.history-title-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.history-title-del {
+  flex-shrink: 0;
+  color: #a3a8b3;
+  opacity: 0;
+  transition: opacity 0.15s, color 0.15s;
+}
+
+.history-title-item:hover .history-title-del {
+  opacity: 1;
+}
+
+.history-title-del:hover {
+  color: #e5484d;
 }
 </style>

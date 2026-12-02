@@ -139,16 +139,16 @@ async function submit() {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: #f5f7fa;
+  background: var(--app-bg);
 }
 
 .auth-panel {
   width: min(420px, 100%);
   padding: 28px;
-  border: 1px solid #e4e7ed;
+  border: 1px solid var(--line);
   border-radius: 8px;
-  background: #fff;
-  box-shadow: 0 12px 32px rgba(31, 45, 61, 0.08);
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
 }
 
 .auth-brand {
@@ -156,19 +156,19 @@ async function submit() {
   align-items: center;
   gap: 14px;
   margin-bottom: 22px;
-  color: #409eff;
+  color: var(--brand);
 }
 
 .auth-brand h1 {
   margin: 0 0 4px;
-  color: #303133;
+  color: var(--text-main);
   font-size: 20px;
   line-height: 1.25;
 }
 
 .auth-brand p {
   margin: 0;
-  color: #606266;
+  color: var(--text-muted);
   font-size: 13px;
   line-height: 1.5;
 }
