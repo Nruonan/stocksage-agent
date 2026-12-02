@@ -207,6 +207,8 @@ async def chat_ws(websocket: WebSocket):
 
     def _on_generation_done(task: asyncio.Task) -> None:
         nonlocal running_msg_id, running_task
+        if task is not running_task:
+            return
         running_msg_id = None
         running_task = None
         try:

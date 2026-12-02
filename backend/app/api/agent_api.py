@@ -128,7 +128,7 @@ def iter_sentiment_analysis_ndjson(stock_code: str, stock_name: str, user_id: st
     run_id = _start_analysis_run("sentiment", stock_code, stock_name, title, user_id)
     event_index = 0
     if run_id is not None:
-        meta_event = {"type": "meta", "run_id": run_id, "analysis_type": "sentiment"}
+        meta_event = {"type": "meta", "run_id": run_id, "analysis_type": "sentiment", "stock_code": stock_code, "stock_name": stock_name}
         _save_analysis_event(run_id, event_index, meta_event)
         event_index += 1
         yield json.dumps(meta_event, ensure_ascii=False) + "\n"
@@ -160,6 +160,8 @@ def iter_sentiment_analysis_ndjson(stock_code: str, stock_name: str, user_id: st
                 user_id,
             )
         _finish_analysis_run(run_id, "succeeded")
+        done_event = {"type": "done"}
+        yield json.dumps(done_event, ensure_ascii=False) + "\n"
     except Exception as e:
         error_event = {"type": "error", "content": f"舆情分析服务错误: {e}"}
         _save_analysis_event(run_id, event_index, error_event)
@@ -174,7 +176,7 @@ def iter_data_analysis_ndjson(stock_code: str, stock_name: str, user_id: str = "
     run_id = _start_analysis_run("data_analysis", stock_code, stock_name, title, user_id)
     event_index = 0
     if run_id is not None:
-        meta_event = {"type": "meta", "run_id": run_id, "analysis_type": "data_analysis"}
+        meta_event = {"type": "meta", "run_id": run_id, "analysis_type": "data_analysis", "stock_code": stock_code, "stock_name": stock_name}
         _save_analysis_event(run_id, event_index, meta_event)
         event_index += 1
         yield json.dumps(meta_event, ensure_ascii=False) + "\n"
@@ -206,6 +208,8 @@ def iter_data_analysis_ndjson(stock_code: str, stock_name: str, user_id: str = "
                 user_id,
             )
         _finish_analysis_run(run_id, "succeeded")
+        done_event = {"type": "done"}
+        yield json.dumps(done_event, ensure_ascii=False) + "\n"
     except Exception as e:
         error_event = {"type": "error", "content": f"数据分析服务错误: {e}"}
         _save_analysis_event(run_id, event_index, error_event)

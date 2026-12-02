@@ -70,7 +70,7 @@ export default { name: 'AIAnalysisPanel' }
 </script>
 
 <script setup>
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import api, { streamRequest } from '@/api'
 import StreamOutput from './StreamOutput.vue'
@@ -97,6 +97,7 @@ const telemetryInfo = ref(null)
 const error = ref('')
 const historyVisible = ref(false)
 const qualitySnapshot = ref(null)
+let activeController = null
 
 const qualityNotice = computed(() => {
   const snapshot = qualitySnapshot.value
@@ -128,11 +129,19 @@ watch(
   { immediate: true }
 )
 
+onBeforeUnmount(() => {
+  activeController?.abort()
+})
+
 async function startAnalysis() {
   if (!props.stockCode) {
     ElMessage.warning('请先选择一只股票')
     return
   }
+
+  activeController?.abort()
+  const controller = new AbortController()
+  activeController = controller
 
   started.value = true
   isStreaming.value = true
@@ -149,7 +158,8 @@ async function startAnalysis() {
       {
         stock_code: props.stockCode,
         stock_name: props.stockName,
-      }
+      },
+      { signal: controller.signal }
     )
     if (!response.ok) {
       const textBody = await response.text()
@@ -186,7 +196,9 @@ async function startAnalysis() {
       }
     }
   } catch (e) {
-    error.value = '请求失败: ' + (e.message || '未知错误')
+    if (e?.name !== 'AbortError') {
+      error.value = '请求失败: ' + (e.message || '未知错误')
+    }
   } finally {
     isStreaming.value = false
   }
@@ -195,7 +207,11 @@ async function startAnalysis() {
 function handleEvent(event) {
   switch (event.type) {
     case 'meta':
-      metaInfo.value = { stock_code: event.stock_code, stock_name: event.stock_name }
+      metaInfo.value = {
+        stock_code: event.stock_code || '',
+        stock_name: event.stock_name || '',
+        run_id: event.run_id || '',
+      }
       break
     case 'telemetry':
       telemetryInfo.value = {
