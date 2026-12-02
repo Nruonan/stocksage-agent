@@ -19,7 +19,15 @@ DASHBOARD_INDEX_NAMES: tuple[str, ...] = (
 
 
 def warm_dashboard_cache() -> None:
-    """通过记忆系统三线程并行预取仪表盘妙想缓存"""
+    """启动时预热仪表盘缓存（全市场快照 + 指数 + 热点资讯）"""
+    try:
+        from app.services import akshare_service
+
+        # 全市场快照冷启动偏慢（腾讯源约 16s），提前拉一次，避免首屏个股行情等它
+        akshare_service.stock_spot_all()
+    except Exception as exc:
+        logger.warning("全市场快照预热失败（可忽略）: %s", exc)
+
     try:
         from app.services.memory_service import get_memory_service
 

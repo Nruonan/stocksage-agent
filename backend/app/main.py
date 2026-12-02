@@ -51,6 +51,13 @@ from app.models.conversation import ConversationMessage, ConversationSession  # 
 from app.models.analysis_run import AnalysisArtifact, AnalysisEvent, AnalysisRun  # noqa: F401 — 确保分析任务表创建
 from app.models.session_insight import SessionInsight  # noqa: F401 — 确保会话洞察表创建
 from app.models.quality import QualityCheckResult  # noqa: F401 — 确保质量检查记录表创建
+from app.models.watchlist import WatchlistItem  # noqa: F401 — 确保自选股表创建
+from app.models.simulation import (  # noqa: F401 — 确保模拟交易四表创建
+    SimulationAccount,
+    SimulationOrder,
+    SimulationPosition,
+    SimulationTrade,
+)
 
 
 @asynccontextmanager
@@ -189,6 +196,7 @@ from app.api.watchlist import router as watchlist_router
 from app.api.buffett import router as buffett_router
 from app.api.simulation import router as simulation_router
 from app.api.chat import router as chat_router
+from app.api.chat_ws import router as chat_ws_router
 from app.api.history import router as history_router
 from app.api.agent_api import router as agent_router
 from app.api.sentiment import router as sentiment_router
@@ -211,6 +219,7 @@ app.include_router(watchlist_router, prefix="/api/v1")
 app.include_router(buffett_router, prefix="/api/v1")
 app.include_router(simulation_router, prefix="/api/v1")
 app.include_router(chat_router, prefix="/api/v1")
+app.include_router(chat_ws_router, prefix="/api/v1")
 app.include_router(history_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1")
 app.include_router(sentiment_router, prefix="/api/v1")

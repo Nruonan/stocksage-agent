@@ -36,7 +36,7 @@ async def get_portfolio(current_user: User = Depends(get_current_user)):
 
     返回当前模拟账户下所有持仓股票及其盈亏信息。
     """
-    result = simulation_service.get_positions()
+    result = await simulation_service.get_positions()
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "查询持仓失败"))
 
@@ -55,7 +55,7 @@ async def get_funds(current_user: User = Depends(get_current_user)):
 
     返回总资产、可用资金、冻结资金、持仓市值、累计盈亏等信息。
     """
-    result = simulation_service.get_balance()
+    result = await simulation_service.get_balance()
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "查询资金失败"))
 
@@ -71,7 +71,7 @@ async def get_orders(current_user: User = Depends(get_current_user)):
 
     返回历史委托订单列表（包含已成交、未成交、已撤销等状态）。
     """
-    result = simulation_service.get_orders()
+    result = await simulation_service.get_orders()
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "查询委托失败"))
 
@@ -95,7 +95,7 @@ async def place_order(body: PlaceOrderRequest, current_user: User = Depends(get_
     - **quantity**: 委托数量，必须为100的整数倍
     - **price**: 委托价格（不填=市价委托）
     """
-    result = simulation_service.place_order(
+    result = await simulation_service.place_order(
         trade_type=body.trade_type,
         stock_code=body.stock_code,
         quantity=body.quantity,
@@ -129,7 +129,7 @@ async def cancel_order(
     - **order_id**: 委托编号（如 260854300000078983）
     - **stock_code**: 股票代码（可选）
     """
-    result = simulation_service.cancel_order(order_id, stock_code)
+    result = await simulation_service.cancel_order(order_id, stock_code)
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "撤单失败"))
 
@@ -142,7 +142,7 @@ async def cancel_all_orders(current_user: User = Depends(get_current_user)):
 
     撤销当前账户下所有未成交的委托订单。
     """
-    result = simulation_service.cancel_all_orders()
+    result = await simulation_service.cancel_all_orders()
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "一键撤单失败"))
 

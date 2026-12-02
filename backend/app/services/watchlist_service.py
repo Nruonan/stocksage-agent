@@ -1,198 +1,194 @@
-"""
-智能股票分析助手 — 自选股管理服务层
+"""自选股服务层 — 本地数据库存储（替代妙想 mx_zixuan 云端自选）。
 
-封装自选股查询、添加、删除的数据查询逻辑，供API路由层调用。
+列表读取时用 akShare 全市场快照补齐现价/涨跌幅/换手率/量比；
+快照不可用时仍返回代码与名称，并把原因写入 error 之外的字段，避免整块失败。
 """
 
+from __future__ import annotations
+
+import asyncio
+import re
 import sys
 from pathlib import Path
-# 确保skills路径可导入
-_PROJECT_ROOT = Path(__file__).parent.parent.parent.parent  # backend/app/services -> project root
-_AGENTS_DIR = _PROJECT_ROOT / "agents"
-_SKILLS_ZIXUAN = _PROJECT_ROOT / "skills" / "自选股管理" / "mx-zixuan"
 
-for p in [_AGENTS_DIR, _SKILLS_ZIXUAN, str(_PROJECT_ROOT)]:
+_PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
+_AGENTS_DIR = _PROJECT_ROOT / "agents"
+
+for p in [_AGENTS_DIR, str(_PROJECT_ROOT)]:
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from app.config import settings
-from app.services.mx_timed_cache import get_mx_timed_cache, mx_cache_ttl_seconds
+from sqlalchemy import delete, select
 
-# 与 mx_data / mx_search 共用 TTL（默认 600s）：逾时才再打妙想侧自选接口
-_WATCHLIST_CACHE_QUERY = "mx_zixuan_self_select_list"
-
-
-def _watchlist_cache_key() -> str:
-    return get_mx_timed_cache().make_key("mx_zixuan", _WATCHLIST_CACHE_QUERY)
+from app.models.database import async_session_factory
+from app.models.watchlist import WatchlistItem
+from app.services import akshare_service
 
 
-def _invalidate_watchlist_cache() -> None:
-    get_mx_timed_cache().delete(_watchlist_cache_key())
+def _normalize_user(user_id: str | None) -> str:
+    return (user_id or "default").strip() or "default"
 
 
-def _get_mx_zixuan_instance():
-    """创建mx_zixuan API调用实例"""
-    import mx_zixuan as _mx
-    return _mx
-
-
-def get_watchlist() -> dict:
-    """查询自选股列表
-
-    Returns:
-        {
-            "success": True/False,
-            "stocks": [{"code": str, "name": str, "price": float, ...}, ...],
-            "total": int,
-            "error": str or None
-        }
-    """
-    import mx_zixuan as _mx
-
-    ttl = mx_cache_ttl_seconds()
-    if ttl > 0:
-        cached = get_mx_timed_cache().get_fresh(_watchlist_cache_key(), ttl)
-        if cached is not None:
-            return cached
-
-    result = {
-        "success": False,
-        "stocks": [],
-        "total": 0,
-        "error": None,
+def _fetch_quote_map(codes: list[str]) -> dict[str, dict]:
+    """从全市场快照里挑出需要的股票（快照本身有 120s 缓存）。"""
+    if not codes:
+        return {}
+    try:
+        rows = akshare_service.stock_spot_all()
+    except akshare_service.AkshareError:
+        return {}
+    wanted = {code.upper() for code in codes}
+    return {
+        str(row.get("代码") or "").upper(): row
+        for row in rows
+        if str(row.get("代码") or "").upper() in wanted
     }
 
-    if not settings.MX_APIKEY or settings.MX_APIKEY == "your-mx-apikey-here":
-        result["error"] = "MX_APIKEY 未配置"
+
+def _resolve_stock(stock_input: str) -> tuple[str, str]:
+    """把股票代码或名称解析成 (code, name)。"""
+    text = (stock_input or "").strip()
+    if not text:
+        raise akshare_service.AkshareError(
+            "请输入股票代码或名称", kind="not_found", source="watchlist"
+        )
+
+    match = re.search(r"(?<!\d)(\d{6})(?!\d)", text)
+    target_code = match.group(1) if match else ""
+
+    rows = akshare_service.stock_code_list()
+    if target_code:
+        for row in rows:
+            if str(row.get("code") or "").strip() == target_code:
+                return target_code, str(row.get("name") or "").strip()
+        return target_code, ""
+
+    for row in rows:
+        name = str(row.get("name") or "").strip()
+        if name and (name == text or (len(text) >= 2 and text in name)):
+            return str(row.get("code") or "").strip(), name
+
+    raise akshare_service.AkshareError(
+        f"未找到股票：{text}", kind="not_found", source="watchlist"
+    )
+
+
+async def get_watchlist(user_id: str = "default") -> dict:
+    """查询自选股列表（本地库 + akShare 行情）。"""
+    uid = _normalize_user(user_id)
+    result = {"success": False, "stocks": [], "total": 0, "error": None}
+
+    try:
+        async with async_session_factory() as session:
+            rows = (
+                await session.execute(
+                    select(WatchlistItem)
+                    .where(WatchlistItem.user_id == uid)
+                    .order_by(WatchlistItem.sort_order, WatchlistItem.id)
+                )
+            ).scalars().all()
+            items = [{"code": r.code, "name": r.name, "note": r.note or ""} for r in rows]
+    except Exception as exc:
+        result["error"] = f"查询自选股失败：{exc}"
+        return result
+
+    quotes = await asyncio.to_thread(_fetch_quote_map, [it["code"] for it in items])
+
+    stocks = []
+    for item in items:
+        quote = quotes.get(item["code"].upper(), {})
+        stocks.append(
+            {
+                "code": item["code"],
+                "name": item["name"] or str(quote.get("名称") or ""),
+                "price": quote.get("最新价", ""),
+                "change_pct": quote.get("涨跌幅", ""),
+                "change_amount": quote.get("涨跌额", ""),
+                "turnover_rate": quote.get("换手率", ""),
+                "volume_ratio": quote.get("量比", ""),
+                "note": item["note"],
+            }
+        )
+
+    result["success"] = True
+    result["stocks"] = stocks
+    result["total"] = len(stocks)
+    return result
+
+
+async def add_to_watchlist(stock_input: str, user_id: str = "default") -> dict:
+    """添加股票到自选股（代码或名称均可）。"""
+    uid = _normalize_user(user_id)
+    result = {"success": False, "message": "", "error": None}
+
+    try:
+        code, name = await asyncio.to_thread(_resolve_stock, stock_input)
+    except akshare_service.AkshareError as exc:
+        result["error"] = str(exc)
         return result
 
     try:
-        raw_result = _mx.query_self_select(settings.MX_APIKEY)
+        async with async_session_factory() as session:
+            existing = (
+                await session.execute(
+                    select(WatchlistItem).where(
+                        WatchlistItem.user_id == uid, WatchlistItem.code == code
+                    )
+                )
+            ).scalars().first()
+            if existing is not None:
+                result["success"] = True
+                result["message"] = f"{existing.name or code} 已在自选股中"
+                return result
 
-        # 检查API状态
-        status = raw_result.get("status", -1)
-        code = raw_result.get("code", -1)
-        if status != 0 and code != 0:
-            result["error"] = raw_result.get("message", "查询自选股失败")
-            return result
-
-        # 解析查询结果
-        data = raw_result.get("data", {})
-        all_results = data.get("allResults", {})
-        result_data = all_results.get("result", {})
-        data_list = result_data.get("dataList", [])
-
-        stocks = []
-        for stock in (data_list or []):
-            stocks.append({
-                "code": stock.get("SECURITY_CODE", ""),
-                "name": stock.get("SECURITY_SHORT_NAME", ""),
-                "price": stock.get("NEWEST_PRICE", ""),
-                "change_pct": stock.get("CHG", ""),
-                "change_amount": stock.get("PCHG", ""),
-                "turnover_rate": stock.get("010000_TURNOVER_RATE", ""),
-                "volume_ratio": stock.get("010000_LIANGBI", ""),
-            })
-
-        result["success"] = True
-        result["stocks"] = stocks
-        result["total"] = len(stocks)
-        if ttl > 0:
-            get_mx_timed_cache().set(_watchlist_cache_key(), result)
+            session.add(WatchlistItem(user_id=uid, code=code, name=name))
+            await session.commit()
+    except Exception as exc:
+        result["error"] = f"写入自选股失败：{exc}"
         return result
 
-    except Exception as e:
-        result["error"] = str(e)
+    result["success"] = True
+    result["message"] = f"已将 {name or code} 加入自选"
+    return result
+
+
+async def delete_from_watchlist(stock_input: str, user_id: str = "default") -> dict:
+    """从自选股删除（代码或名称均可）。"""
+    uid = _normalize_user(user_id)
+    result = {"success": False, "message": "", "error": None}
+
+    text = (stock_input or "").strip()
+    if not text:
+        result["error"] = "请输入股票代码或名称"
         return result
 
-
-def add_to_watchlist(stock_input: str) -> dict:
-    """添加股票到自选股
-
-    Args:
-        stock_input: 股票名称或代码，如 "贵州茅台" 或 "600519"
-
-    Returns:
-        {
-            "success": True/False,
-            "message": str,
-            "error": str or None
-        }
-    """
-    import mx_zixuan as _mx
-
-    result = {
-        "success": False,
-        "message": "",
-        "error": None,
-    }
-
-    if not settings.MX_APIKEY or settings.MX_APIKEY == "your-mx-apikey-here":
-        result["error"] = "MX_APIKEY 未配置"
-        return result
-
+    match = re.search(r"(?<!\d)(\d{6})(?!\d)", text)
     try:
-        # 构造自然语言添加指令
-        query = f"把{stock_input}添加到我的自选股列表"
-        raw_result = _mx.manage_self_select(settings.MX_APIKEY, query)
+        async with async_session_factory() as session:
+            if match:
+                condition = WatchlistItem.code == match.group(1)
+            else:
+                condition = WatchlistItem.name == text
+            rows = (
+                await session.execute(
+                    select(WatchlistItem).where(WatchlistItem.user_id == uid, condition)
+                )
+            ).scalars().all()
+            if not rows:
+                result["error"] = f"自选股中没有 {text}"
+                return result
 
-        status = raw_result.get("status", -1)
-        code = raw_result.get("code", -1)
-        if status != 0 and code != 0:
-            result["error"] = raw_result.get("message", "添加自选股失败")
-            return result
-
-        result["success"] = True
-        result["message"] = raw_result.get("message", f"已将 {stock_input} 加入自选")
-        _invalidate_watchlist_cache()
+            removed = rows[0].name or rows[0].code
+            await session.execute(
+                delete(WatchlistItem).where(
+                    WatchlistItem.user_id == uid, WatchlistItem.id == rows[0].id
+                )
+            )
+            await session.commit()
+    except Exception as exc:
+        result["error"] = f"删除自选股失败：{exc}"
         return result
 
-    except Exception as e:
-        result["error"] = str(e)
-        return result
-
-
-def delete_from_watchlist(stock_input: str) -> dict:
-    """从自选股中删除股票
-
-    Args:
-        stock_input: 股票名称或代码，如 "贵州茅台" 或 "600519"
-
-    Returns:
-        {
-            "success": True/False,
-            "message": str,
-            "error": str or None
-        }
-    """
-    import mx_zixuan as _mx
-
-    result = {
-        "success": False,
-        "message": "",
-        "error": None,
-    }
-
-    if not settings.MX_APIKEY or settings.MX_APIKEY == "your-mx-apikey-here":
-        result["error"] = "MX_APIKEY 未配置"
-        return result
-
-    try:
-        # 构造自然语言删除指令
-        query = f"把{stock_input}从我的自选股列表删除"
-        raw_result = _mx.manage_self_select(settings.MX_APIKEY, query)
-
-        status = raw_result.get("status", -1)
-        code = raw_result.get("code", -1)
-        if status != 0 and code != 0:
-            result["error"] = raw_result.get("message", "删除自选股失败")
-            return result
-
-        result["success"] = True
-        result["message"] = raw_result.get("message", f"已将 {stock_input} 从自选中移除")
-        _invalidate_watchlist_cache()
-        return result
-
-    except Exception as e:
-        result["error"] = str(e)
-        return result
+    result["success"] = True
+    result["message"] = f"已将 {removed} 从自选中移除"
+    return result

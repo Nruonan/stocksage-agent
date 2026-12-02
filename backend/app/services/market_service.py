@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import re
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any, Optional
 
@@ -28,6 +30,8 @@ from app.services.mx_timed_cache import get_mx_timed_cache, mx_cache_ttl_seconds
 from app.services.quality_service import attach_financial_quality
 from app.utils.mx_fixture import try_load_raw_fixture
 from app.utils.mx_quota import MX_QUOTA_HINT, is_mx_quota_exhausted, quota_exhausted_no_cache_message
+from app.utils.units import humanize_amount_row
+from app.services import akshare_service
 
 # 仪表盘指数卡片：从 mx tables 中解析列名（妙想返回的表头差异较大）
 _PRICE_HDR = re.compile(
@@ -195,13 +199,15 @@ def _enrich_index_quote_result(result: dict) -> dict:
     return out
 
 
-def _mx_result_meta(*, from_cache: bool, quota_exhausted: bool, channel: str) -> dict:
+def _mx_result_meta(*, from_cache: bool, quota_exhausted: bool, channel: str, source: str = "") -> dict:
     ttl = int(mx_cache_ttl_seconds())
     m = {
         "from_cache": from_cache,
         "quota_exhausted": quota_exhausted,
         "cache_ttl_seconds": ttl,
         "channel": channel,
+        "source": source or channel,
+        "fetched_at": akshare_service.now_text(),
     }
     if quota_exhausted:
         m["hint"] = MX_QUOTA_HINT
@@ -212,6 +218,279 @@ def _attach_meta(payload: dict, meta: dict) -> dict:
     out = copy.deepcopy(payload)
     out["_mx_meta"] = meta
     return out
+
+
+def _humanize_amounts(payload: dict) -> dict:
+    """把表格行里的「元 / 股」大数换算成亿、万，避免展示 187482000000 这类长数字。"""
+    if not isinstance(payload, dict) or not payload.get("success"):
+        return payload
+    tables = payload.get("tables")
+    if not isinstance(tables, list) or not tables:
+        return payload
+    out = copy.deepcopy(payload)
+    for table in out["tables"]:
+        rows = table.get("rows") if isinstance(table, dict) else None
+        if isinstance(rows, list):
+            table["rows"] = [
+                humanize_amount_row(row) if isinstance(row, dict) else row for row in rows
+            ]
+    return out
+
+
+def _finalize(payload: dict, *, data_type: str, identifier: str = "", record: bool = True) -> dict:
+    """统一出口：先做金额换算，再附加数据质量信息（前端与 Agent 共用同一份可读数据）。"""
+    return attach_financial_quality(
+        _humanize_amounts(payload),
+        data_type=data_type,
+        identifier=identifier,
+        record=record,
+    )
+
+
+# =============================================================================
+# akShare 主数据路径
+# =============================================================================
+#
+# 输出沿用妙想的 tables 契约（sheet_name / fieldnames / rows），因此前端
+# Dashboard.vue、StockAnalysis.vue 与 quality_service 的结构校验无需改动。
+# 列名统一映射成前端已识别的中文列名，避免前端再做一层字段猜测。
+
+logger = logging.getLogger(__name__)
+
+_QUOTE_FIELDS = (
+    "名称",
+    "代码",
+    "最新价",
+    "涨跌幅",
+    "涨跌额",
+    "今开",
+    "最高",
+    "最低",
+    "昨收",
+    "成交量",
+    "成交额",
+    "换手率",
+    "量比",
+    "市盈率-动态",
+    "市净率",
+    "总市值",
+    "流通市值",
+    "60日涨跌幅",
+    "年初至今涨跌幅",
+)
+
+_INDEX_FIELDS = (
+    "名称",
+    "代码",
+    "最新价",
+    "涨跌幅",
+    "涨跌额",
+    "今开",
+    "昨收",
+    "最高",
+    "最低",
+    "成交额",
+    "换手率",
+    "市盈率-动态",
+    "市净率",
+)
+
+_SECTOR_FIELDS = (
+    "板块名称",
+    "板块代码",
+    "最新价",
+    "涨跌幅",
+    "涨跌额",
+    "总市值",
+    "换手率",
+    "上涨家数",
+    "下跌家数",
+    "领涨股票",
+    "领涨股票-涨跌幅",
+)
+
+# akshare 列名 -> 前端已识别的规范列名
+_PROFILE_ALIASES = (
+    ("证券简称", ("股票简称", "证券简称", "名称")),
+    ("行业", ("行业", "所属行业")),
+    ("总股本", ("总股本",)),
+    ("流通股", ("流通股", "流通股本")),
+    ("总市值", ("总市值",)),
+    ("流通市值", ("流通市值",)),
+    ("上市时间", ("上市时间", "上市日期")),
+)
+
+_HOLDER_ALIASES = (
+    ("股东名称", ("股东名称", "持有人名称")),
+    ("股份类型", ("股份类型",)),
+    ("持股数量", ("持股数量", "持股数")),
+    ("持股比例", ("持股比例", "占总股本持股比例")),
+    ("增减", ("增减",)),
+    ("变动比率", ("变动比率",)),
+)
+
+
+def _ak_payload(query: str, dataset: str, fieldnames: list, rows: list, sheet_name: str) -> dict:
+    """组装 akshare 结果（只保留有值的列，避免前端出现整列为空的卡片）"""
+    present = [f for f in fieldnames if any(f in row for row in rows)]
+    payload = {
+        "success": True,
+        "query": query,
+        "tables": [{"sheet_name": sheet_name, "fieldnames": present, "rows": rows}],
+        "condition_parts": [],
+        "total_rows": len(rows),
+        "error": None,
+    }
+    payload["_mx_meta"] = _mx_result_meta(
+        from_cache=False,
+        quota_exhausted=False,
+        channel=dataset,
+        source=dataset,
+    )
+    return payload
+
+
+def _ak_error(query: str, error: str) -> dict:
+    return {
+        "success": False,
+        "query": query,
+        "tables": [],
+        "condition_parts": [],
+        "total_rows": 0,
+        "error": error,
+    }
+
+
+def _mx_key_configured() -> bool:
+    return bool(settings.MX_APIKEY and settings.MX_APIKEY != "your-mx-apikey-here")
+
+
+def _ak_or_mx(query: str, dataset: str, loader, mx_query: str) -> dict:
+    """akshare 主路径取数；失败且配置了 MX_APIKEY 时回退妙想自然语言查询。"""
+    try:
+        return loader()
+    except akshare_service.AkshareError as exc:
+        reason = str(exc)
+        logger.warning("akshare 取数失败(%s)：%s", dataset, reason)
+
+    if not _mx_key_configured():
+        return _ak_error(query, reason)
+
+    fallback = query_financial_data(mx_query)
+    meta = fallback.get("_mx_meta") if isinstance(fallback, dict) else None
+    if isinstance(meta, dict):
+        meta["fallback_from"] = "akshare"
+        meta["fallback_reason"] = reason
+    return fallback
+
+
+def _normalize_row(row: dict, aliases: tuple) -> dict:
+    """按别名表抽取规范列，丢弃未命中的原始列。"""
+    out: dict = {}
+    for target, sources in aliases:
+        for src in sources:
+            value = row.get(src)
+            if value is not None and str(value).strip() not in ("", "--"):
+                out[target] = value
+                break
+    return out
+
+
+def _load_quote(code: str) -> dict:
+    row = akshare_service.stock_quote_row(code)
+    if not any(f in row for f in ("最新价", "涨跌幅")):
+        raise akshare_service.AkshareError(
+            f"{code} 行情缺少最新价/涨跌幅字段",
+            kind="parse",
+            source="stock_zh_a_spot_em",
+        )
+    return _ak_payload(
+        f"{code} 实时行情（akshare: stock_zh_a_spot_em）",
+        "akshare:spot",
+        list(_QUOTE_FIELDS),
+        [row],
+        "个股行情",
+    )
+
+
+def _load_index(name: str) -> dict:
+    row = akshare_service.index_row(name)
+    payload = _ak_payload(
+        f"{name} 指数行情（akshare: index_zh_spot_em）",
+        "akshare:index",
+        list(_INDEX_FIELDS),
+        [row],
+        "指数行情",
+    )
+    price = row.get("最新价")
+    if price is not None:
+        payload["display_price"] = price
+    change = _parse_pct_cell(row.get("涨跌幅"))
+    if change is not None:
+        payload["display_change_pct"] = change
+    return payload
+
+
+def _load_financial(code: str) -> dict:
+    data = akshare_service.stock_financial_latest(code)
+    period = data["period"]
+    metrics = data["metrics"]
+    label = f"{period[:4]}-{period[4:6]}-{period[6:8]}"
+    row = {"报告期": label, **metrics}
+    return _ak_payload(
+        f"{code} 财务指标（akshare: stock_financial_abstract 报告期 {label}）",
+        "akshare:financial",
+        ["报告期", *metrics.keys()],
+        [row],
+        "财务指标",
+    )
+
+
+def _load_profile(code: str) -> dict:
+    row = _normalize_row(akshare_service.stock_profile(code), _PROFILE_ALIASES)
+    if not row:
+        raise akshare_service.AkshareError(
+            f"{code} 公司概况无可用字段",
+            kind="parse",
+            source="stock_individual_info_em",
+        )
+    return _ak_payload(
+        f"{code} 公司概况（akshare: stock_individual_info_em）",
+        "akshare:profile",
+        [name for name, _ in _PROFILE_ALIASES],
+        [row],
+        "公司概况",
+    )
+
+
+def _load_holders(code: str) -> dict:
+    raws = akshare_service.stock_holders(code)
+    rows = [_normalize_row(r, _HOLDER_ALIASES) for r in raws]
+    rows = [r for r in rows if r]
+    if not rows:
+        raise akshare_service.AkshareError(
+            f"{code} 十大股东无可用字段",
+            kind="parse",
+            source="stock_gdfx_top_10_em",
+        )
+    return _ak_payload(
+        f"{code} 十大股东（akshare: stock_gdfx_top_10_em）",
+        "akshare:holders",
+        [name for name, _ in _HOLDER_ALIASES],
+        rows,
+        "十大股东",
+    )
+
+
+def _load_sector(name: str) -> dict:
+    row = akshare_service.sector_row(name)
+    return _ak_payload(
+        f"{name}板块行情（akshare: stock_board_industry_name_em）",
+        "akshare:sector",
+        list(_SECTOR_FIELDS),
+        [row],
+        "板块行情",
+    )
 
 
 def _fetch_mx_data_live(query: str) -> dict:
@@ -327,10 +606,9 @@ def query_financial_data(query: str) -> dict:
 
 
 def get_stock_quote(code: str) -> dict:
-    """查询个股实时行情
+    """查询个股实时行情（akshare 全市场快照，文件缓存优先）
 
-    一并请求 OHLC/昨收，供前端「当日价位快照」图使用；仅查最新价时五价合一易变成一条平线。
-    优先从文件缓存读取，未命中或过期才调用接口。
+    akshare 快照本身已含 OHLC/昨收/换手率/估值，供前端「当日价位快照」图使用。
     """
     from app.services.stock_file_cache import get_stock_file_cache
     fc = get_stock_file_cache()
@@ -339,36 +617,42 @@ def get_stock_quote(code: str) -> dict:
     if cached and cached.get("data"):
         cached_data = cached["data"]
         if cached_data.get("success"):
-            return attach_financial_quality(cached_data, data_type="quote", identifier=code)
+            return _finalize(cached_data, data_type="quote", identifier=code)
 
-    extra = "今开 开盘 最高 最低 昨收 昨收盘价"
-    if code.startswith(("6", "5", "9")):
-        query = f"{code} 最新价 涨跌幅 涨跌额 {extra} 成交量 成交额 换手率"
-    else:
-        query = f"{code} 最新价 涨跌幅 涨跌额 {extra} 成交量 成交额 换手率"
-
-    result = query_financial_data(query)
+    result = _ak_or_mx(
+        f"{code} 实时行情",
+        "akshare:spot",
+        lambda: _load_quote(code),
+        f"{code} 最新价 涨跌幅 涨跌额 今开 开盘 最高 最低 昨收 昨收盘价 成交量 成交额 换手率",
+    )
     if result.get("success"):
-        result = attach_financial_quality(result, data_type="quote", identifier=code, record=False)
+        result = _finalize(result, data_type="quote", identifier=code, record=False)
         fc.set(code, "quote", result)
-    return attach_financial_quality(result, data_type="quote", identifier=code)
+    return _finalize(result, data_type="quote", identifier=code)
 
 
 def get_stock_financial(code: str, indicators: str = "净利润 营业收入 净资产收益率 每股收益") -> dict:
-    """查询个股财务指标（文件缓存优先）"""
+    """查询个股财务指标（akshare 返回最新报告期全量指标）
+
+    indicators 仅用于妙想回退路径：akshare 的财务摘要已包含全部指标。
+    """
     from app.services.stock_file_cache import get_stock_file_cache
     fc = get_stock_file_cache()
 
     cached = fc.get(code, "financial")
     if cached and cached.get("data") and cached["data"].get("success"):
-        return attach_financial_quality(cached["data"], data_type="financial", identifier=code)
+        return _finalize(cached["data"], data_type="financial", identifier=code)
 
-    query = f"{code} {indicators}"
-    result = query_financial_data(query)
+    result = _ak_or_mx(
+        f"{code} 财务指标",
+        "akshare:financial",
+        lambda: _load_financial(code),
+        f"{code} {indicators}",
+    )
     if result.get("success"):
-        result = attach_financial_quality(result, data_type="financial", identifier=code, record=False)
+        result = _finalize(result, data_type="financial", identifier=code, record=False)
         fc.set(code, "financial", result)
-    return attach_financial_quality(result, data_type="financial", identifier=code)
+    return _finalize(result, data_type="financial", identifier=code)
 
 
 def get_stock_profile(code: str) -> dict:
@@ -378,14 +662,18 @@ def get_stock_profile(code: str) -> dict:
 
     cached = fc.get(code, "profile")
     if cached and cached.get("data") and cached["data"].get("success"):
-        return attach_financial_quality(cached["data"], data_type="profile", identifier=code)
+        return _finalize(cached["data"], data_type="profile", identifier=code)
 
-    query = f"{code} 公司简介 主营业务 成立时间 董事长 总股本"
-    result = query_financial_data(query)
+    result = _ak_or_mx(
+        f"{code} 公司概况",
+        "akshare:profile",
+        lambda: _load_profile(code),
+        f"{code} 公司简介 主营业务 成立时间 董事长 总股本",
+    )
     if result.get("success"):
-        result = attach_financial_quality(result, data_type="profile", identifier=code, record=False)
+        result = _finalize(result, data_type="profile", identifier=code, record=False)
         fc.set(code, "profile", result)
-    return attach_financial_quality(result, data_type="profile", identifier=code)
+    return _finalize(result, data_type="profile", identifier=code)
 
 
 def get_stock_holders(code: str) -> dict:
@@ -395,27 +683,185 @@ def get_stock_holders(code: str) -> dict:
 
     cached = fc.get(code, "holders")
     if cached and cached.get("data") and cached["data"].get("success"):
-        return attach_financial_quality(cached["data"], data_type="holders", identifier=code)
+        return _finalize(cached["data"], data_type="holders", identifier=code)
 
-    query = f"{code} 十大股东"
-    result = query_financial_data(query)
+    result = _ak_or_mx(
+        f"{code} 十大股东",
+        "akshare:holders",
+        lambda: _load_holders(code),
+        f"{code} 十大股东",
+    )
     if result.get("success"):
-        result = attach_financial_quality(result, data_type="holders", identifier=code, record=False)
+        result = _finalize(result, data_type="holders", identifier=code, record=False)
         fc.set(code, "holders", result)
-    return attach_financial_quality(result, data_type="holders", identifier=code)
+    return _finalize(result, data_type="holders", identifier=code)
 
 
 def get_index_quote(index_name: str = "沪深300") -> dict:
     """查询指数行情（附带 display_price / display_change_pct 供仪表盘稳定展示）"""
-    # 避免「上证指数指数」重复；自然语言尽量简短明确
-    query = f"{index_name} 最新点位 涨跌幅"
-    base = query_financial_data(query)
-    enriched = _enrich_index_quote_result(base)
-    return attach_financial_quality(enriched, data_type="index", identifier=index_name)
+    result = _ak_or_mx(
+        f"{index_name} 指数行情",
+        "akshare:index",
+        lambda: _load_index(index_name),
+        f"{index_name} 最新点位 涨跌幅",
+    )
+    enriched = _enrich_index_quote_result(result)
+    return _finalize(enriched, data_type="index", identifier=index_name)
 
 
 def get_sector_quote(sector_name: str) -> dict:
     """查询板块行情"""
-    query = f"{sector_name}板块最新行情"
-    result = query_financial_data(query)
-    return attach_financial_quality(result, data_type="sector", identifier=sector_name)
+    result = _ak_or_mx(
+        f"{sector_name}板块行情",
+        "akshare:sector",
+        lambda: _load_sector(sector_name),
+        f"{sector_name}板块最新行情",
+    )
+    return _finalize(result, data_type="sector", identifier=sector_name)
+
+
+_MAX_HISTORY_DAYS = 30
+
+
+def get_stock_history(code: str, days: int = _MAX_HISTORY_DAYS, adjust: str = "") -> dict:
+    """个股历史日线（最多 30 个交易日；adjust="qfq" 为前复权）"""
+    hold = max(1, min(int(days or _MAX_HISTORY_DAYS), _MAX_HISTORY_DAYS))
+    end = date.today()
+    # 日历日冗余 3 倍，保证覆盖 hold 个交易日（含周末与节假日）
+    start = end - timedelta(days=hold * 3)
+    try:
+        rows = akshare_service.stock_hist(
+            code, start.strftime("%Y%m%d"), end.strftime("%Y%m%d"), adjust
+        )
+    except akshare_service.AkshareError as exc:
+        return _ak_error(f"{code} 历史行情", str(exc))
+
+    rows = rows[-hold:]
+    if not rows:
+        return _ak_error(f"{code} 历史行情", "未获取到足够的交易日数据")
+
+    payload = _ak_payload(
+        f"{code} 近 {hold} 个交易日（akshare: stock_zh_a_hist_em）",
+        "akshare:history",
+        list(rows[0].keys()),
+        rows,
+        "历史行情",
+    )
+    return _finalize(payload, data_type="history", identifier=code)
+
+
+def get_fund_nav(code: str) -> dict:
+    """开放式基金净值走势"""
+    try:
+        rows = akshare_service.fund_nav(code)
+    except akshare_service.AkshareError as exc:
+        return _ak_error(f"{code} 基金净值", str(exc))
+
+    fields = [key for key in rows[0].keys()] if rows else []
+    payload = _ak_payload(
+        f"{code} 基金净值（akshare: fund_open_fund_info_em）",
+        "akshare:fund",
+        fields,
+        rows,
+        "基金净值",
+    )
+    return attach_financial_quality(payload, data_type="fund", identifier=code)
+
+
+def get_market_breadth() -> dict:
+    """全市场涨跌分布与总成交额"""
+    try:
+        stats = akshare_service.market_breadth()
+    except akshare_service.AkshareError as exc:
+        return _ak_error("A股涨跌分布", str(exc))
+
+    row = {
+        "股票总数": stats["total"],
+        "上涨家数": stats["up"],
+        "下跌家数": stats["down"],
+        "平盘家数": stats["flat"],
+        "总成交额": stats["amount"],
+    }
+    payload = _ak_payload(
+        "A股涨跌分布（akshare: stock_zh_a_spot_em 统计）",
+        "akshare:breadth",
+        list(row.keys()),
+        [row],
+        "涨跌分布",
+    )
+    return _finalize(payload, data_type="breadth", identifier="A股")
+
+
+def get_industry_components(name: str) -> dict:
+    """行业板块成分股"""
+    try:
+        rows = akshare_service.industry_cons(name)
+    except akshare_service.AkshareError as exc:
+        return _ak_error(f"{name}板块成分股", str(exc))
+
+    payload = _ak_payload(
+        f"{name}板块成分股（akshare: stock_board_industry_cons_em）",
+        "akshare:industry_cons",
+        list(rows[0].keys()) if rows else [],
+        rows,
+        "板块成分股",
+    )
+    return _finalize(payload, data_type="industry", identifier=name)
+
+
+def get_stock_minute(code: str, period: str = "1", days: int = 1) -> dict:
+    """个股分钟线（分时/5/15/30/60 分钟）"""
+    try:
+        rows = akshare_service.stock_hist_min(code, period=period, days=days)
+    except akshare_service.AkshareError as exc:
+        return _ak_error(f"{code} 分钟线", str(exc))
+
+    payload = _ak_payload(
+        f"{code} 分钟线（akshare: stock_zh_a_hist_min_em period={period}）",
+        "akshare:minute",
+        list(rows[0].keys()) if rows else [],
+        rows,
+        "分钟线",
+    )
+    return _finalize(payload, data_type="minute", identifier=code)
+
+
+def get_index_quotes(names: list[str]) -> dict:
+    """批量指数行情（一次取数，供仪表盘首屏合并请求使用）"""
+    try:
+        matched = akshare_service.index_rows_for(names)
+    except akshare_service.AkshareError as exc:
+        return _ak_error("指数行情", str(exc))
+
+    items = []
+    for entry in matched:
+        row = entry["row"]
+        items.append(
+            {
+                "name": entry["name"],
+                "code": row.get("代码"),
+                "price": row.get("最新价"),
+                "change": _parse_pct_cell(row.get("涨跌幅")),
+                "change_amount": row.get("涨跌额"),
+                "open": row.get("今开"),
+                "prev_close": row.get("昨收"),
+                "high": row.get("最高"),
+                "low": row.get("最低"),
+                "amount": row.get("成交额"),
+            }
+        )
+
+    payload = {
+        "success": True,
+        "query": "，".join(names),
+        "items": items,
+        "total": len(items),
+        "error": None,
+    }
+    payload["_mx_meta"] = _mx_result_meta(
+        from_cache=False,
+        quota_exhausted=False,
+        channel="akshare:index",
+        source="akshare:index",
+    )
+    return payload

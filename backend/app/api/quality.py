@@ -35,7 +35,7 @@ async def get_quality_issues(
     source: str | None = Query(default=None, description="数据源"),
     status: str | None = Query(default=None, description="usable/degraded/unusable"),
     level: str | None = Query(default=None, description="high/medium/low"),
-    days: int = Query(default=7, ge=1, le=365, description="查询最近 N 天"),
+    days: int = Query(default=7, ge=1, le=30, description="查询最近 N 天（最多 30 天）"),
     limit: int = Query(default=50, ge=1, le=200, description="最大返回条数"),
 ):
     """获取近期数据质量问题列表。"""

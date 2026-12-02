@@ -161,8 +161,9 @@ class Settings:
         warnings = []
         if not self.is_agent_ready():
             warnings.append("DASHSCOPE_API_KEY 或 LLM_API_KEY 未配置，智能体功能将不可用")
-        if not self.MX_APIKEY or self.MX_APIKEY == "your-mx-apikey-here":
-            warnings.append("MX_APIKEY 未配置，外部金融数据服务将不可用")
+        if not self.is_mx_fallback_ready():
+            # 妙想仅作为 akShare 失败时的可选兜底，不再是必需项
+            warnings.append("MX_APIKEY 未配置：妙想兜底不可用（akShare 主数据源不受影响）")
         return warnings
 
     def is_agent_ready(self) -> bool:
@@ -171,9 +172,17 @@ class Settings:
         compatible_ready = bool(self.LLM_API_KEY and not self.LLM_API_KEY.startswith("your-"))
         return dashscope_ready or compatible_ready
 
-    def is_skills_ready(self) -> bool:
-        """检查外部服务层是否就绪"""
+    def is_mx_fallback_ready(self) -> bool:
+        """妙想是否可作为 akShare 的兜底数据源（可选，不再必需）。"""
         return bool(self.MX_APIKEY and self.MX_APIKEY != "your-mx-apikey-here")
+
+    def is_skills_ready(self) -> bool:
+        """金融数据是否就绪：akShare 免 Key，只要依赖已安装即视为就绪。"""
+        try:
+            import akshare  # noqa: F401
+        except Exception:
+            return False
+        return True
 
 
 # 全局配置单例

@@ -791,22 +791,20 @@ const klineOption = computed(() => buildKlineOption())
 async function loadIndices() {
   indexLoading.value = true
   try {
-    const promises = INDEX_LIST.map(name =>
-      api
-        .get('/market/index', { params: { name } })
-        .then((res) => {
-          if (!res || res.code !== 0 || res.data == null) return null
-          return res.data
-        })
-        .catch(() => null)
-    )
-    const results = await Promise.all(promises)
-    indices.value = INDEX_LIST.map((name, i) => {
-      const parsed = parseIndexData(results[i])
+    // 一次请求拿全部指数，避免首屏多个并发请求各自触发一次远端加载
+    const res = await api.get('/market/indices', {
+      params: { names: INDEX_LIST.join(',') },
+    })
+    const items = res && res.code === 0 && res.data ? res.data.items || [] : []
+    const byName = new Map(items.map((it) => [it.name, it]))
+    indices.value = INDEX_LIST.map((name) => {
+      const hit = byName.get(name)
+      const rawPrice = hit ? hit.price : null
       return {
         name,
-        price: parsed?.price ?? null,
-        change: parsed?.change ?? null,
+        price:
+          rawPrice != null && String(rawPrice).trim() !== '' ? rawPrice : null,
+        change: hit && Number.isFinite(hit.change) ? hit.change : null,
       }
     })
   } catch (e) {

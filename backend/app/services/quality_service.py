@@ -144,6 +144,17 @@ def _tables_stats(payload: dict) -> tuple[int, int, list[str]]:
     return table_count, row_count, missing
 
 
+def _payload_source(payload: dict | None, default: str) -> str:
+    """从响应 _mx_meta 读取实际数据源（akshare:spot / mx_data 等）。"""
+    if isinstance(payload, dict):
+        meta = payload.get("_mx_meta")
+        if isinstance(meta, dict):
+            source = str(meta.get("source") or meta.get("channel") or "").strip()
+            if source:
+                return source
+    return default
+
+
 def _base_result(source: str, data_type: str, identifier: str = "") -> dict:
     return {
         "source": source,
@@ -178,7 +189,7 @@ def _finalize(result: dict, penalties: list[int]) -> dict:
 
 def assess_financial_payload(payload: dict | None, *, data_type: str, identifier: str = "") -> dict:
     """检查 mx-data 类结构化行情/财务响应。"""
-    result = _base_result("mx_data", data_type, identifier)
+    result = _base_result(_payload_source(payload, "mx_data"), data_type, identifier)
     penalties: list[int] = []
 
     if not isinstance(payload, dict):
@@ -232,7 +243,7 @@ def assess_financial_payload(payload: dict | None, *, data_type: str, identifier
 
 def assess_news_payload(payload: dict | None, *, identifier: str = "", data_type: str = "news") -> dict:
     """检查资讯/舆情响应。"""
-    result = _base_result("mx_search", data_type, identifier)
+    result = _base_result(_payload_source(payload, "mx_search"), data_type, identifier)
     penalties: list[int] = []
 
     if not isinstance(payload, dict):

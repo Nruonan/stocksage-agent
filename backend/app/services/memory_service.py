@@ -94,17 +94,6 @@ class MemoryService:
             logger.info("检测到新的一天，需要刷新仪表盘数据")
             return True
 
-        try:
-            from app.services import watchlist_service
-            wl = watchlist_service.get_watchlist()
-            current_count = wl.get("total", 0) if wl.get("success") else 0
-            if current_count != self._watchlist_count and self._watchlist_count > 0:
-                logger.info("自选股数量变化: %d -> %d，需要刷新", self._watchlist_count, current_count)
-                self._watchlist_count = current_count
-                self._save_state()
-                return True
-        except Exception as exc:
-            logger.debug("检查自选股数量时出错: %s", exc)
 
         return False
 
@@ -125,17 +114,12 @@ class MemoryService:
         return results
 
     def _fetch_watchlist(self) -> dict:
-        """获取自选股列表（含行情数据）"""
-        from app.services import watchlist_service
+        """自选股已改为本地数据库，由前端单独请求 /watchlist，不再参与快照预热。
 
-        try:
-            wl = watchlist_service.get_watchlist()
-            if wl.get("success"):
-                self._watchlist_count = wl.get("total", 0)
-            return wl
-        except Exception as exc:
-            logger.debug("记忆系统获取自选股失败: %s", exc)
-            return {"success": False, "stocks": [], "total": 0}
+        预热线程没有运行中的事件循环，直接调用 async 的 watchlist_service
+        会破坏 asyncpg 连接池的事件循环绑定，因此这里返回空结构。
+        """
+        return {"success": False, "stocks": [], "total": 0}
 
     def _fetch_hot_news(self) -> dict:
         """获取热点资讯"""

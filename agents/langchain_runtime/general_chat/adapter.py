@@ -47,8 +47,6 @@ class GeneralChatAdapter:
         "buffett",
     ]
     env_requirements = {
-        "structured_market_data": ("MX_APIKEY",),
-        "mx_search": ("MX_APIKEY",),
         "tavily_search": ("TAVILY_API_KEY",),
     }
 

@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import copy
+import logging
+import re
 import sys
 from pathlib import Path
 
@@ -24,6 +26,7 @@ from app.services.mx_timed_cache import get_mx_timed_cache, mx_cache_ttl_seconds
 from app.services.quality_service import attach_news_quality
 from app.utils.mx_fixture import try_load_raw_fixture
 from app.utils.mx_quota import MX_QUOTA_HINT, is_mx_quota_exhausted, quota_exhausted_no_cache_message
+from app.services import akshare_service
 
 
 def _meta_block(*, from_cache: bool, quota_exhausted: bool, channel: str) -> dict:
@@ -296,7 +299,7 @@ def _fetch_mx_search_live(query: str) -> dict:
         }
 
 
-def search_news(query: str) -> dict:
+def _search_news_mx(query: str) -> dict:
     """搜索金融资讯（同一 query 在 TTL 内走缓存；关键词/个股不同则 query 不同）"""
     result = {
         "success": False,
@@ -348,22 +351,217 @@ def search_news(query: str) -> dict:
     return attach_news_quality(live, identifier=query)
 
 
+# =============================================================================
+# akShare 资讯主路径（个股新闻 / 公告 / 研报）
+# =============================================================================
+
+logger = logging.getLogger(__name__)
+
+_AK_FIELD_CANDIDATES = {
+    "title": ("公告标题", "新闻标题", "报告名称", "标题"),
+    "content": ("新闻内容", "公告内容", "报告摘要", "摘要", "内容"),
+    "date": ("公告日期", "发布时间", "日期", "报告日期"),
+    "institution": ("文章来源", "机构", "来源"),
+    "url": ("新闻链接", "公告链接", "报告PDF链接", "网址", "链接"),
+    "rating": ("东财评级", "评级"),
+}
+
+_AK_TYPE_CN = {"NEWS": "新闻", "REPORT": "研报", "ANNOUNCEMENT": "公告"}
+
+
+def _ak_first(row: dict, keys: tuple) -> str:
+    for key in keys:
+        value = row.get(key)
+        if value is not None and str(value).strip():
+            return str(value).strip()
+    return ""
+
+
+def _ak_item(row: dict, info_type: str) -> dict:
+    """把 akshare 新闻/公告/研报行映射成统一资讯条目结构。"""
+    return {
+        "title": _ak_first(row, _AK_FIELD_CANDIDATES["title"]) or "无标题",
+        "content": _ak_first(row, _AK_FIELD_CANDIDATES["content"]),
+        "date": _ak_first(row, _AK_FIELD_CANDIDATES["date"]),
+        "institution": _ak_first(row, _AK_FIELD_CANDIDATES["institution"]),
+        "info_type": info_type,
+        "info_type_cn": _AK_TYPE_CN[info_type],
+        "rating": _ak_first(row, _AK_FIELD_CANDIDATES["rating"]),
+        "entity_name": "",
+        "url": _ak_first(row, _AK_FIELD_CANDIDATES["url"]),
+    }
+
+
+def _ak_news_payload(query: str, items: list, source: str) -> dict:
+    return {
+        "success": True,
+        "query": query,
+        "total_count": len(items),
+        "items": items,
+        "error": None,
+        "_mx_meta": {
+            "from_cache": False,
+            "quota_exhausted": False,
+            "cache_ttl_seconds": int(mx_cache_ttl_seconds()),
+            "channel": source,
+            "source": source,
+            "fetched_at": akshare_service.now_text(),
+        },
+    }
+
+
+def _mx_key_configured() -> bool:
+    return bool(settings.MX_APIKEY and settings.MX_APIKEY != "your-mx-apikey-here")
+
+
+def _date_from_url(url: str) -> str:
+    """从资讯链接里提取日期（财新要闻只给 url，没有日期列）。"""
+    match = re.search(r"(\d{4})-(\d{2})-(\d{2})", url or "")
+    return match.group(0) if match else ""
+
+
+def _ak_market_item(row: dict) -> dict:
+    """财新主要新闻（tag/summary/url 三列）映射成统一资讯条目。"""
+    summary = str(row.get("summary") or "").strip()
+    tag = str(row.get("tag") or "").strip()
+    url = str(row.get("url") or "").strip()
+    return {
+        "title": summary[:60] if summary else (tag or "无标题"),
+        "content": summary,
+        "date": _date_from_url(url),
+        "institution": tag or "财新",
+        "info_type": "NEWS",
+        "info_type_cn": "新闻",
+        "rating": "",
+        "entity_name": "",
+        "url": url,
+    }
+
+
+def _fetch_ak_stock_items(code: str) -> list:
+    """个股新闻 + 公告 + 研报合并；单类失败不影响其它类。"""
+    items: list = []
+    errors: list[str] = []
+    sources = (
+        ("新闻", "NEWS", akshare_service.stock_news),
+        ("公告", "ANNOUNCEMENT", akshare_service.stock_notices),
+        ("研报", "REPORT", akshare_service.stock_research),
+    )
+    for label, info_type, loader in sources:
+        try:
+            rows = loader(code)
+        except akshare_service.AkshareError as exc:
+            errors.append(f"{label}: {exc}")
+            continue
+        for row in rows:
+            items.append(_ak_item(row, info_type))
+
+    if not items:
+        raise akshare_service.AkshareError(
+            "；".join(errors) or "akShare 未返回资讯",
+            kind="not_found",
+            source="akshare:news",
+        )
+    # 各源日期格式不一，仅做「有日期优先」的稳定排序
+    items.sort(key=lambda it: it.get("date") or "", reverse=True)
+    return items
+
+
+def search_news(query: str) -> dict:
+    """通用资讯搜索入口：命中 6 位股票代码时走个股资讯，否则走妙想语义搜索。"""
+    match = re.search(r"(?<!\d)(\d{6})(?!\d)", query or "")
+    if match:
+        return search_stock_news(match.group(1))
+    return _search_news_mx(query)
+
+
 def search_stock_news(code: str) -> dict:
-    """搜索个股相关资讯"""
-    query = f"{code} 最新研报 新闻 公告"
-    return search_news(query)
+    """个股资讯（akShare 新闻+公告+研报；失败且配置 MX_APIKEY 时回退妙想）"""
+    target = (code or "").strip()
+    if not target:
+        return attach_news_quality(
+            {
+                "success": False,
+                "query": "",
+                "total_count": 0,
+                "items": [],
+                "error": "股票代码不能为空",
+            },
+            identifier="",
+        )
+
+    try:
+        items = _fetch_ak_stock_items(target)
+        return attach_news_quality(
+            _ak_news_payload(
+                f"{target} 个股资讯（akshare: 新闻/公告/研报）", items, "akshare:stock_news"
+            ),
+            identifier=target,
+        )
+    except akshare_service.AkshareError as exc:
+        reason = str(exc)
+        logger.warning("akShare 个股资讯失败(%s)：%s", target, reason)
+
+    if not _mx_key_configured():
+        return attach_news_quality(
+            {
+                "success": False,
+                "query": f"{target} 个股资讯",
+                "total_count": 0,
+                "items": [],
+                "error": reason,
+            },
+            identifier=target,
+        )
+
+    return _search_news_mx(f"{target} 最新研报 新闻 公告")
 
 
 def search_sector_news(sector: str) -> dict:
-    """搜索行业/板块相关资讯"""
-    query = f"{sector}板块近期新闻 政策解读"
-    return search_news(query)
+    """行业/板块资讯：akShare 无板块级资讯接口，暂走妙想；无 Key 时明确报错"""
+    if not _mx_key_configured():
+        return attach_news_quality(
+            {
+                "success": False,
+                "query": f"{sector}板块近期新闻",
+                "total_count": 0,
+                "items": [],
+                "error": "板块资讯暂无免费数据源：请改用个股资讯（新闻/公告/研报）或市场要闻",
+            },
+            identifier=sector,
+        )
+    return _search_news_mx(f"{sector}板块近期新闻 政策解读")
 
 
 def search_market_news() -> dict:
-    """搜索市场热门资讯"""
-    query = "今日A股市场热点 大盘动态 北向资金"
-    return search_news(query)
+    """市场要闻（akShare 财新主要新闻；失败且配置 MX_APIKEY 时回退妙想）"""
+    try:
+        rows = akshare_service.market_news()
+        items = [it for it in (_ak_market_item(row) for row in rows) if it["title"] != "无标题"]
+        if items:
+            return attach_news_quality(
+                _ak_news_payload(
+                    "今日市场要闻（akshare: stock_news_main_cx）", items, "akshare:market_news"
+                ),
+                identifier="market_news",
+            )
+        reason = "akShare 未返回市场要闻"
+    except akshare_service.AkshareError as exc:
+        reason = str(exc)
+        logger.warning("akShare 市场要闻失败：%s", reason)
+
+    if not _mx_key_configured():
+        return attach_news_quality(
+            {
+                "success": False,
+                "query": "今日市场要闻",
+                "total_count": 0,
+                "items": [],
+                "error": reason,
+            },
+            identifier="market_news",
+        )
+    return _search_news_mx("今日A股市场热点 大盘动态 北向资金")
 
 
 def analyze_sentiment(code: str) -> dict:

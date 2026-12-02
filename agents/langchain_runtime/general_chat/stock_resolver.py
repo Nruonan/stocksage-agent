@@ -47,7 +47,7 @@ SEED_STOCKS: tuple[StockSeed, ...] = (
 
 
 def lookup_stock_candidates(mention: str) -> list[CandidateStock]:
-    """Resolve code/name/alias/pinyin through local universe, then MX formatted text."""
+    """Resolve code/name/alias/pinyin through local universe, then the akShare code list."""
     normalized = _normalize_query(mention)
     if not normalized:
         return []
@@ -56,7 +56,7 @@ def lookup_stock_candidates(mention: str) -> list[CandidateStock]:
     if local:
         return local
 
-    return _lookup_mx_candidates(normalized)
+    return _lookup_code_list_candidates(normalized)
 
 
 def candidate_for_code(code: str) -> CandidateStock | None:
@@ -97,47 +97,52 @@ def _score_seed(seed: StockSeed, query: str) -> tuple[float, str]:
     return 0.0, ""
 
 
-def _lookup_mx_candidates(query: str) -> list[CandidateStock]:
-    try:
-        from agents.langchain_runtime.tools.mx_data import mx_data_query
+def _lookup_code_list_candidates(query: str) -> list[CandidateStock]:
+    """akShare 全市场代码表兜底解析（替代原 mx_data 文本解析）。
 
-        raw = mx_data_query(f"{query} A股 股票代码 公司简称")
+    代码表只有 code/name 两列，没有拼音与别名，因此只做代码精确、
+    名称精确、名称包含三种匹配；拼音与别名仍由本地 seed 提供。
+    """
+    try:
+        from app.services.akshare_service import stock_code_list
+
+        rows = stock_code_list()
     except Exception:
         return []
-    return parse_candidates_from_text(raw)
 
-
-def parse_candidates_from_text(text: str) -> list[CandidateStock]:
     candidates: list[CandidateStock] = []
-    if not text or any(keyword in text for keyword in ["错误", "异常", "未配置", "未返回", "查询失败"]):
-        return candidates
-
-    pair_patterns = [
-        r"([\u4e00-\u9fa5A-Za-z]{2,20})[（(]((?:00|30|60|68)\d{4})(?:\.(SH|SZ))?[）)]",
-        r"((?:00|30|60|68)\d{4})(?:\.(SH|SZ))?.{0,24}?([\u4e00-\u9fa5A-Za-z]{2,20})",
-        r"\|\s*((?:00|30|60|68)\d{4})\s*\|\s*([\u4e00-\u9fa5A-Za-z]{2,20})\s*\|",
-    ]
-    for pattern in pair_patterns:
-        for match in re.finditer(pattern, text):
-            groups = match.groups()
-            if len(groups) == 2:
-                code, name = groups
-                market = ""
-            elif groups[0] and re.match(r"^(?:00|30|60|68)\d{4}$", groups[0]):
-                code, market, name = groups[0], groups[1] or "", groups[2]
-            else:
-                name, code, market = groups[0], groups[1], groups[2] or ""
-            candidates.append(
-                CandidateStock(
-                    code=code,
-                    name=name,
-                    market=market,
-                    confidence=0.72,
-                    source="mx_data",
-                    matched_by="mx_text",
-                )
+    for row in rows:
+        code = str(row.get("code") or "").strip()
+        name = str(row.get("name") or "").strip()
+        if not code or not name:
+            continue
+        if query == code:
+            confidence, matched_by = 1.0, "code"
+        elif query == name:
+            confidence, matched_by = 0.98, "name"
+        elif len(query) >= 2 and (query in name or name in query):
+            confidence, matched_by = 0.70, "name_contains"
+        else:
+            continue
+        candidates.append(
+            CandidateStock(
+                code=code,
+                name=name,
+                market=_market_of(code),
+                confidence=confidence,
+                source="akshare_code_list",
+                matched_by=matched_by,
             )
-    return _dedupe_candidates(candidates)
+        )
+    return _dedupe_candidates(candidates)[:5]
+
+
+def _market_of(code: str) -> str:
+    if code.startswith(("6", "9")):
+        return "SH"
+    if code.startswith(("4", "8")):
+        return "BJ"
+    return "SZ"
 
 
 def _candidate(seed: StockSeed, confidence: float, source: str, matched_by: str) -> CandidateStock:

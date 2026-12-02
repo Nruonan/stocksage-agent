@@ -75,22 +75,14 @@ def _stock_question_specific_sections(code: str, question: str, market_service: 
     needs_latest_report = any(term in text for term in ["财报", "报告期", "亏损", "亏了", "净利润", "利润", "营收", "业绩"])
     broad_stock_check = any(term in text for term in ["怎么样", "怎样", "怎么看", "能买吗", "值得", "适合", "投资"])
     if needs_year_performance or broad_stock_check:
+        # 行情快照已含「年初至今涨跌幅」，不再发自然语言查询
         sections.append(
-            (
-                "年内表现",
-                "year_performance",
-                lambda: market_service.query_financial_data(f"{code} 今年以来涨跌幅 年内涨跌幅 近一年历史行情 最新价"),
-            )
+            ("年内表现", "year_performance", lambda: market_service.get_stock_quote(code))
         )
     if needs_latest_report or broad_stock_check:
+        # 财务摘要直接返回最近报告期（营收/净利润/ROE 等全量指标）
         sections.append(
-            (
-                "最新财报利润",
-                "latest_report_profit",
-                lambda: market_service.query_financial_data(
-                    f"{code} 最新财报 报告期 营业收入 净利润 归母净利润 扣非净利润 亏损额"
-                ),
-            )
+            ("最新财报利润", "latest_report_profit", lambda: market_service.get_stock_financial(code))
         )
     return sections
 
@@ -101,9 +93,7 @@ def _structured_sector_text(target: str, market_service: Any) -> str:
         return "错误：结构化板块数据查询需要板块或行业名称。"
     sections = [
         ("行情数据", "sector_quote", lambda: market_service.get_sector_quote(name)),
-        ("估值与基本面", "sector_valuation", lambda: market_service.query_financial_data(f"{name} 板块 估值 基本面 财务指标")),
-        ("成分股与资金", "sector_components", lambda: market_service.query_financial_data(f"{name} 板块 成分股 主力资金 涨跌幅")),
-        ("历史对比", "sector_history", lambda: market_service.query_financial_data(f"{name} 板块 近一年历史行情 同比 环比")),
+        ("成分股", "sector_components", lambda: market_service.get_industry_components(name)),
     ]
     return _format_sections("结构化板块数据", [f"目标: {name}"], sections)
 
@@ -114,32 +104,26 @@ def _structured_index_text(target: str, market_service: Any) -> str:
         return "错误：结构化指数数据查询需要指数名称。"
     sections = [
         ("行情数据", "index_quote", lambda: market_service.get_index_quote(name)),
-        ("估值数据", "index_valuation", lambda: market_service.query_financial_data(f"{name} 指数估值 市盈率 市净率 股息率")),
-        ("成分与权重", "index_components", lambda: market_service.query_financial_data(f"{name} 成分股 权重 涨跌幅")),
-        ("历史对比", "index_history", lambda: market_service.query_financial_data(f"{name} 近一年历史行情 涨跌幅 同比 环比")),
     ]
     return _format_sections("结构化指数数据", [f"目标: {name}"], sections)
 
 
 def _structured_fund_text(target: str, market_service: Any) -> str:
-    name = _strip_target_value(target)
-    if not name:
-        return "错误：结构化基金数据查询需要基金名称。"
+    raw = _strip_target_value(target)
+    code = _extract_stock_code(raw) or raw
+    if not code:
+        return "错误：结构化基金数据查询需要基金代码（6 位数字）。"
     sections = [
-        ("净值与规模", "fund_nav", lambda: market_service.query_financial_data(f"{name} 基金 净值 规模 最新涨跌幅")),
-        ("持仓配置", "fund_holdings", lambda: market_service.query_financial_data(f"{name} 基金 持仓 行业配置 重仓股")),
-        ("历史收益与回撤", "fund_return", lambda: market_service.query_financial_data(f"{name} 基金 历史收益 回撤 同比 环比")),
+        ("净值走势", "fund_nav", lambda: market_service.get_fund_nav(code)),
     ]
-    return _format_sections("结构化基金数据", [f"目标: {name}"], sections)
+    return _format_sections("结构化基金数据", [f"目标: {code}"], sections)
 
 
 def _structured_market_overview_text(target: str, market_service: Any) -> str:
     name = _strip_target_value(target) or "A股市场"
     sections = [
-        ("主要指数", "market_indexes", lambda: market_service.query_financial_data(f"{name} 主要指数行情 涨跌幅 成交额")),
-        ("涨跌分布", "market_breadth", lambda: market_service.query_financial_data(f"{name} 涨跌分布 上涨家数 下跌家数")),
-        ("行业板块", "market_sectors", lambda: market_service.query_financial_data(f"{name} 行业板块涨跌 资金流向")),
-        ("估值与历史", "market_valuation", lambda: market_service.query_financial_data(f"{name} 估值 历史行情")),
+        ("主要指数", "market_indexes", lambda: market_service.get_index_quote("沪深300")),
+        ("涨跌分布", "market_breadth", lambda: market_service.get_market_breadth()),
     ]
     return _format_sections("结构化市场数据", [f"目标: {name}"], sections)
 
@@ -149,7 +133,7 @@ def _format_sections(
     metadata: list[str],
     sections: list[tuple[str, str, Any]],
 ) -> str:
-    lines = [f"## {heading}", *metadata, "数据来源: backend market_service -> mx_data"]
+    lines = [f"## {heading}", *metadata, "数据来源: akshare（仅 MX_APIKEY 已配置并回退时为妙想）"]
     for title, data_type, loader in sections:
         lines.append("")
         lines.append(f"### {title}")
