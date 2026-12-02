@@ -5,7 +5,9 @@
 配置优先级：构造函数参数 > 环境变量 > 默认值
 """
 
+import logging
 import os
+import secrets
 import sys
 from pathlib import Path
 from typing import Optional
@@ -36,6 +38,43 @@ else:
 
 # exe 默认与自动打开的浏览器地址一致（127.0.0.1:5174/dashboard）；开发模式仍为 8000
 _DEFAULT_BACKEND_PORT = "5174" if IS_FROZEN else "8000"
+
+
+logger = logging.getLogger(__name__)
+
+_JWT_SECRET_CACHE: Optional[str] = None
+
+
+def _resolve_jwt_secret() -> str:
+    """JWT 密钥：优先环境变量；未配置时生成随机密钥并落盘复用。
+
+    绝不再回落到硬编码常量——公开的默认密钥等于允许任何人伪造 token。
+    """
+    global _JWT_SECRET_CACHE
+    if _JWT_SECRET_CACHE:
+        return _JWT_SECRET_CACHE
+
+    env_value = (os.getenv("JWT_SECRET_KEY") or "").strip()
+    if env_value:
+        _JWT_SECRET_CACHE = env_value
+        return env_value
+
+    secret_path = _EXTERNAL_DIR / ".jwt_secret"
+    try:
+        if secret_path.exists():
+            stored = secret_path.read_text(encoding="utf-8").strip()
+            if stored:
+                _JWT_SECRET_CACHE = stored
+                return stored
+        secret = secrets.token_urlsafe(48)
+        secret_path.write_text(secret, encoding="utf-8")
+        logger.warning("JWT_SECRET_KEY 未配置，已生成随机密钥并保存到 %s", secret_path)
+        _JWT_SECRET_CACHE = secret
+        return secret
+    except OSError as exc:
+        logger.warning("JWT 密钥无法落盘（%s），本次运行使用临时随机密钥，重启后旧 token 失效", exc)
+        _JWT_SECRET_CACHE = secrets.token_urlsafe(48)
+        return _JWT_SECRET_CACHE
 
 
 class Settings:
@@ -104,7 +143,9 @@ class Settings:
     # =========================================================================
     # JWT 配置
     # =========================================================================
-    JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY", "dev-secret-key")
+    @property
+    def JWT_SECRET_KEY(self) -> str:
+        return _resolve_jwt_secret()
     JWT_ALGORITHM: str = os.getenv("JWT_ALGORITHM", "HS256")
     JWT_EXPIRE_MINUTES: int = int(os.getenv("JWT_EXPIRE_MINUTES", "1440"))
 
@@ -164,6 +205,9 @@ class Settings:
         if not self.is_mx_fallback_ready():
             # 妙想仅作为 akShare 失败时的可选兜底，不再是必需项
             warnings.append("MX_APIKEY 未配置：妙想兜底不可用（akShare 主数据源不受影响）")
+        jwt_secret = self.JWT_SECRET_KEY
+        if len(jwt_secret) < 32 or jwt_secret in {"dev-secret-key", "change-this-to-a-random-secret-key"}:
+            warnings.append("JWT_SECRET_KEY 过短或仍是示例值：请配置 32 位以上随机密钥，否则 token 可被伪造")
         return warnings
 
     def is_agent_ready(self) -> bool:

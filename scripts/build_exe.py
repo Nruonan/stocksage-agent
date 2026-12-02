@@ -227,7 +227,8 @@ def copy_assets():
         # 清除真实 API Key
         content = re.sub(r'(LLM_API_KEY=).+', r'\1your-deepseek-api-key-here', content)
         content = re.sub(r'(MX_APIKEY=).+', r'\1your-mx-apikey-here', content)
-        content = re.sub(r'(JWT_SECRET_KEY=).+', r'\1change-this-to-a-random-secret-key', content)
+        # JWT 密钥留空：首次启动由后端生成随机密钥并落盘，避免打包出所有安装共用的固定密钥
+        content = re.sub(r'^#?\s*JWT_SECRET_KEY=.*$', 'JWT_SECRET_KEY=', content, flags=re.MULTILINE)
         # 与 exe 默认端口、自动打开的浏览器地址一致（127.0.0.1:5174/dashboard）
         content = re.sub(r'^BACKEND_PORT=.*$', 'BACKEND_PORT=5174', content, flags=re.MULTILINE)
         (DIST_DIR / ".env.example").write_text(content, encoding="utf-8")

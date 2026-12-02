@@ -240,12 +240,19 @@ if _SERVE_FRONTEND:
         app.mount("/assets", StaticFiles(directory=str(_assets_dir)), name="frontend_assets")
 
     # SPA 回退：非 /api 路径返回 index.html（含禁止缓存响应头，见 _SPA_INDEX_HEADERS）
+    _FRONTEND_ROOT = _FRONTEND_DIR.resolve()
+
     @app.get("/{full_path:path}", tags=["前端"])
     async def serve_spa(full_path: str = ""):
-        fp = _FRONTEND_DIR / full_path
-        if full_path and fp.exists() and fp.is_file():
-            return FileResponse(str(fp))
-        return FileResponse(str(_FRONTEND_DIR / "index.html"), headers=dict(_SPA_INDEX_HEADERS))
+        if full_path:
+            try:
+                target = (_FRONTEND_DIR / full_path).resolve()
+            except OSError:
+                target = None
+            # 只允许前端目录内的真实文件，防止 ../ 穿越读取 .env 等敏感文件
+            if target is not None and _FRONTEND_ROOT in target.parents and target.is_file():
+                return FileResponse(str(target))
+        return FileResponse(str(_FRONTEND_ROOT / "index.html"), headers=dict(_SPA_INDEX_HEADERS))
 
 
 # =========================================================================

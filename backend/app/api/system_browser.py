@@ -10,9 +10,11 @@ import asyncio
 import webbrowser
 from urllib.parse import urlparse
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
+from app.dependencies.auth import get_current_user
+from app.models.user import User
 from app.utils.response import error_response, success_response
 
 router = APIRouter(prefix="/system", tags=["系统"])
@@ -35,7 +37,10 @@ def _normalize_http_url(url: str) -> str | None:
 
 
 @router.post("/open-external-url")
-async def open_external_url(body: OpenExternalUrlBody):
+async def open_external_url(
+    body: OpenExternalUrlBody,
+    current_user: User = Depends(get_current_user),
+):
     """在本机默认浏览器中打开 http(s) 链接。"""
     ok_url = _normalize_http_url(body.url)
     if not ok_url:

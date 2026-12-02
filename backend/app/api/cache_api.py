@@ -4,7 +4,9 @@
 
 import asyncio
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
+from app.dependencies.auth import get_current_user
+from app.models.user import User
 from app.services.stock_file_cache import get_stock_file_cache
 from app.services.quality_service import assess_cache_entry
 from app.services.quality_record_service import record_quality_check_safe
@@ -72,6 +74,7 @@ async def cache_stats():
 @router.delete("/clear")
 async def clear_cache(
     stock_code: str = Query(None, description="指定股票代码，不传则清空全部"),
+    current_user: User = Depends(get_current_user),
 ):
     """清除文件缓存"""
     fc = get_stock_file_cache()
