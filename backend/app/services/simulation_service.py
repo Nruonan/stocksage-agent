@@ -44,8 +44,12 @@ _STATUS_TEXT = {
 }
 
 
-def _normalize_user(user_id: str | None) -> str:
-    return (user_id or "default").strip() or "default"
+def _normalize_user(user_id: str) -> str:
+    """user_id 必须由 API 层传入；缺失视为编程错误，不再回落到共享的 default 账户。"""
+    uid = (user_id or "").strip()
+    if not uid:
+        raise ValueError("缺少 user_id：模拟交易必须按用户隔离")
+    return uid
 
 
 def _num(value) -> Optional[float]:
@@ -121,7 +125,7 @@ def _position_payload(
     }
 
 
-async def get_positions(user_id: str = "default") -> dict:
+async def get_positions(user_id: str) -> dict:
     """查询模拟持仓"""
     uid = _normalize_user(user_id)
     result = {"success": False, "positions": [], "total": 0, "error": None}
@@ -157,7 +161,7 @@ def _quote_map(codes: list[str]) -> dict[str, dict]:
     }
 
 
-async def get_balance(user_id: str = "default") -> dict:
+async def get_balance(user_id: str) -> dict:
     """查询模拟账户资金"""
     uid = _normalize_user(user_id)
     result = {"success": False, "balance": {}, "error": None}
@@ -196,7 +200,7 @@ async def get_balance(user_id: str = "default") -> dict:
     return result
 
 
-async def get_orders(user_id: str = "default") -> dict:
+async def get_orders(user_id: str) -> dict:
     """查询委托记录（新到旧）"""
     uid = _normalize_user(user_id)
     result = {"success": False, "orders": [], "total": 0, "error": None}
@@ -244,8 +248,9 @@ async def place_order(
     trade_type: str,
     stock_code: str,
     quantity: int,
+    *,
+    user_id: str,
     price: Optional[float] = None,
-    user_id: str = "default",
 ) -> dict:
     """模拟下单：市价单立即成交，限价单可成交则成交否则挂单"""
     uid = _normalize_user(user_id)
@@ -389,7 +394,7 @@ async def place_order(
     return result
 
 
-async def cancel_order(order_id: str, stock_code: str = "", user_id: str = "default") -> dict:
+async def cancel_order(order_id: str, *, stock_code: str = "", user_id: str) -> dict:
     """撤销未成交委托"""
     uid = _normalize_user(user_id)
     result = {"success": False, "message": "", "error": None}
@@ -439,7 +444,7 @@ async def cancel_order(order_id: str, stock_code: str = "", user_id: str = "defa
     return result
 
 
-async def cancel_all_orders(user_id: str = "default") -> dict:
+async def cancel_all_orders(user_id: str) -> dict:
     """一键撤销全部未成交委托"""
     uid = _normalize_user(user_id)
     result = {"success": False, "message": "", "error": None}

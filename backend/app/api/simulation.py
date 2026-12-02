@@ -8,7 +8,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
 
-from app.dependencies.auth import get_current_user
+from app.dependencies.auth import current_user_id, get_current_user
 from app.models.user import User
 from app.services import simulation_service
 from app.utils.response import success_response, error_response
@@ -36,7 +36,7 @@ async def get_portfolio(current_user: User = Depends(get_current_user)):
 
     返回当前模拟账户下所有持仓股票及其盈亏信息。
     """
-    result = await simulation_service.get_positions()
+    result = await simulation_service.get_positions(current_user_id(current_user))
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "查询持仓失败"))
 
@@ -55,7 +55,7 @@ async def get_funds(current_user: User = Depends(get_current_user)):
 
     返回总资产、可用资金、冻结资金、持仓市值、累计盈亏等信息。
     """
-    result = await simulation_service.get_balance()
+    result = await simulation_service.get_balance(current_user_id(current_user))
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "查询资金失败"))
 
@@ -71,7 +71,7 @@ async def get_orders(current_user: User = Depends(get_current_user)):
 
     返回历史委托订单列表（包含已成交、未成交、已撤销等状态）。
     """
-    result = await simulation_service.get_orders()
+    result = await simulation_service.get_orders(current_user_id(current_user))
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "查询委托失败"))
 
@@ -100,6 +100,7 @@ async def place_order(body: PlaceOrderRequest, current_user: User = Depends(get_
         stock_code=body.stock_code,
         quantity=body.quantity,
         price=body.price,
+        user_id=current_user_id(current_user),
     )
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "下单失败"))
@@ -129,7 +130,9 @@ async def cancel_order(
     - **order_id**: 委托编号（如 260854300000078983）
     - **stock_code**: 股票代码（可选）
     """
-    result = await simulation_service.cancel_order(order_id, stock_code)
+    result = await simulation_service.cancel_order(
+        order_id, stock_code=stock_code, user_id=current_user_id(current_user)
+    )
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "撤单失败"))
 
@@ -142,7 +145,7 @@ async def cancel_all_orders(current_user: User = Depends(get_current_user)):
 
     撤销当前账户下所有未成交的委托订单。
     """
-    result = await simulation_service.cancel_all_orders()
+    result = await simulation_service.cancel_all_orders(current_user_id(current_user))
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "一键撤单失败"))
 

@@ -9,7 +9,7 @@ import asyncio
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
-from app.dependencies.auth import get_current_user
+from app.dependencies.auth import current_user_id, get_current_user
 from app.models.user import User
 from app.services import watchlist_service
 from app.utils.response import success_response, error_response
@@ -33,7 +33,7 @@ async def get_watchlist(current_user: User = Depends(get_current_user)):
 
     返回当前账户下的所有自选股及其行情数据。
     """
-    result = await watchlist_service.get_watchlist()
+    result = await watchlist_service.get_watchlist(current_user_id(current_user))
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "查询自选股失败"))
 
@@ -57,7 +57,7 @@ async def add_watchlist(body: WatchlistAddRequest, current_user: User = Depends(
     if not body.stock or not body.stock.strip():
         return error_response(code=400, message="请输入股票名称或代码")
 
-    result = await watchlist_service.add_to_watchlist(body.stock.strip())
+    result = await watchlist_service.add_to_watchlist(body.stock.strip(), current_user_id(current_user))
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "添加自选股失败"))
 
@@ -75,7 +75,7 @@ async def delete_watchlist(stock: str, current_user: User = Depends(get_current_
     if not stock or not stock.strip():
         return error_response(code=400, message="请输入股票名称或代码")
 
-    result = await watchlist_service.delete_from_watchlist(stock.strip())
+    result = await watchlist_service.delete_from_watchlist(stock.strip(), current_user_id(current_user))
     if not result["success"]:
         return error_response(code=500, message=result.get("error", "删除自选股失败"))
 

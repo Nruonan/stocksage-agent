@@ -270,8 +270,17 @@ const DASHBOARD_CACHE_TTL_MS =
 
 function readDashboardSnapshot() {
   try {
-    const raw = localStorage.getItem(dashboardSnapshotStorageKey())
-      || localStorage.getItem(DASHBOARD_SNAPSHOT_LS_KEY)
+    const scopedKey = dashboardSnapshotStorageKey()
+    let raw = localStorage.getItem(scopedKey)
+    const legacyRaw = localStorage.getItem(DASHBOARD_SNAPSHOT_LS_KEY)
+    if (legacyRaw) {
+      // 旧版本写在全局 key 上，可能属于其它账号：只迁移一次到当前用户的 key，然后立即删除
+      if (!raw && scopedKey !== DASHBOARD_SNAPSHOT_LS_KEY) {
+        localStorage.setItem(scopedKey, legacyRaw)
+        raw = legacyRaw
+      }
+      localStorage.removeItem(DASHBOARD_SNAPSHOT_LS_KEY)
+    }
     if (!raw) return null
     const o = JSON.parse(raw)
     if (!o || typeof o.ts !== 'number' || !Array.isArray(o.indices)) return null

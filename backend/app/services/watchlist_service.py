@@ -25,8 +25,12 @@ from app.models.watchlist import WatchlistItem
 from app.services import akshare_service
 
 
-def _normalize_user(user_id: str | None) -> str:
-    return (user_id or "default").strip() or "default"
+def _normalize_user(user_id: str) -> str:
+    """user_id 必须由 API 层传入；缺失视为编程错误，不再回落到共享的 default 自选股。"""
+    uid = (user_id or "").strip()
+    if not uid:
+        raise ValueError("缺少 user_id：自选股必须按用户隔离")
+    return uid
 
 
 def _fetch_quote_map(codes: list[str]) -> dict[str, dict]:
@@ -45,8 +49,28 @@ def _fetch_quote_map(codes: list[str]) -> dict[str, dict]:
     }
 
 
+def _name_from_spot(code: str) -> str:
+    """从全市场快照取股票名称。
+
+    快照有 120s 内存缓存 + 落盘快照，比 akshare 代码表快两三个数量级。
+    """
+    try:
+        rows = akshare_service.stock_spot_all()
+    except akshare_service.AkshareError:
+        return ""
+    target = (code or "").strip().upper()
+    for row in rows:
+        if str(row.get("代码") or "").strip().upper() == target:
+            return str(row.get("名称") or "").strip()
+    return ""
+
+
 def _resolve_stock(stock_input: str) -> tuple[str, str]:
-    """把股票代码或名称解析成 (code, name)。"""
+    """把股票代码或名称解析成 (code, name)。
+
+    带 6 位代码时只查全市场快照（毫秒级）；名称输入才需要 24h 缓存的代码表，
+    该表首次拉取（akshare stock_info_a_code_name）实测 ~11s，不能放在常用路径上。
+    """
     text = (stock_input or "").strip()
     if not text:
         raise akshare_service.AkshareError(
@@ -54,16 +78,22 @@ def _resolve_stock(stock_input: str) -> tuple[str, str]:
         )
 
     match = re.search(r"(?<!\d)(\d{6})(?!\d)", text)
-    target_code = match.group(1) if match else ""
+    if match:
+        code = match.group(1)
+        name = _name_from_spot(code)
+        if name:
+            return code, name
+        # 快照没覆盖（新股/停牌/快照过期）才退回代码表；取不到名字也允许按代码入库，
+        # 列表接口会用快照名称兜底。
+        try:
+            for row in akshare_service.stock_code_list():
+                if str(row.get("code") or "").strip() == code:
+                    return code, str(row.get("name") or "").strip()
+        except akshare_service.AkshareError:
+            pass
+        return code, ""
 
-    rows = akshare_service.stock_code_list()
-    if target_code:
-        for row in rows:
-            if str(row.get("code") or "").strip() == target_code:
-                return target_code, str(row.get("name") or "").strip()
-        return target_code, ""
-
-    for row in rows:
+    for row in akshare_service.stock_code_list():
         name = str(row.get("name") or "").strip()
         if name and (name == text or (len(text) >= 2 and text in name)):
             return str(row.get("code") or "").strip(), name
@@ -73,7 +103,7 @@ def _resolve_stock(stock_input: str) -> tuple[str, str]:
     )
 
 
-async def get_watchlist(user_id: str = "default") -> dict:
+async def get_watchlist(user_id: str) -> dict:
     """查询自选股列表（本地库 + akShare 行情）。"""
     uid = _normalize_user(user_id)
     result = {"success": False, "stocks": [], "total": 0, "error": None}
@@ -116,7 +146,7 @@ async def get_watchlist(user_id: str = "default") -> dict:
     return result
 
 
-async def add_to_watchlist(stock_input: str, user_id: str = "default") -> dict:
+async def add_to_watchlist(stock_input: str, user_id: str) -> dict:
     """添加股票到自选股（代码或名称均可）。"""
     uid = _normalize_user(user_id)
     result = {"success": False, "message": "", "error": None}
@@ -152,7 +182,7 @@ async def add_to_watchlist(stock_input: str, user_id: str = "default") -> dict:
     return result
 
 
-async def delete_from_watchlist(stock_input: str, user_id: str = "default") -> dict:
+async def delete_from_watchlist(stock_input: str, user_id: str) -> dict:
     """从自选股删除（代码或名称均可）。"""
     uid = _normalize_user(user_id)
     result = {"success": False, "message": "", "error": None}
