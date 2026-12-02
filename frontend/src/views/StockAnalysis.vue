@@ -133,8 +133,32 @@
         <!-- Tab 1: 行情图表（优先加载，与头部报价同源） -->
         <el-tab-pane label="行情图表" name="chart" lazy>
           <div v-loading="quoteLoading" class="chart-tab-body">
-            <div class="chart-container">
-              <v-chart :option="chartOption" autoresize style="height: 400px;" />
+            <div class="kline-toolbar">
+              <el-radio-group v-model="klineMode" size="small" @change="handleKlineModeChange">
+                <el-radio-button label="day">日K</el-radio-button>
+                <el-radio-button label="minute">分钟</el-radio-button>
+              </el-radio-group>
+              <el-radio-group
+                v-if="klineMode === 'minute'"
+                v-model="minutePeriod"
+                size="small"
+                @change="handleMinutePeriodChange"
+              >
+                <el-radio-button label="1">1分</el-radio-button>
+                <el-radio-button label="5">5分</el-radio-button>
+                <el-radio-button label="15">15分</el-radio-button>
+                <el-radio-button label="30">30分</el-radio-button>
+                <el-radio-button label="60">60分</el-radio-button>
+              </el-radio-group>
+            </div>
+            <div v-loading="klineLoading" class="chart-container">
+              <v-chart
+                v-if="hasChartData"
+                :option="chartOption"
+                autoresize
+                style="height: 460px;"
+              />
+              <el-empty v-else description="暂无K线数据（数据源可能限流），稍后重试" />
             </div>
             <!-- 行情数据明细 -->
             <el-descriptions :column="4" border class="quote-detail" v-if="quoteData.raw">
@@ -265,7 +289,7 @@
 
             <div v-if="buffettStreaming && buffettStreamRaw" class="buffett-stream-wrap">
               <div class="buffett-stream-label">正在生成（实时预览）</div>
-              <pre class="buffett-stream-pre">{{ buffettStreamRaw }}<span class="buffett-stream-caret">&#x258D;</span></pre>
+              <div class="buffett-stream-body buffett-template-body" v-html="buffettStreamHtml" />
             </div>
 
             <div v-if="buffettStreaming && !buffettStreamRaw" class="buffett-stream-wait">
@@ -327,13 +351,14 @@ import AIAnalysisPanel from '@/components/AIAnalysisPanel.vue'
 import ChatAssistant from '@/components/ChatAssistant.vue'
 import HistoryDrawer from '@/components/HistoryDrawer.vue'
 import { addStockToWatchlist } from '@/utils/watchlist'
+import { renderMarkdown } from '@/utils/markdown'
 
 // =========================================================================
 // ECharts 注册（K线图所需组件）
 // =========================================================================
 import VChart from 'vue-echarts'
 import { use } from 'echarts/core'
-import { LineChart, BarChart } from 'echarts/charts'
+import { LineChart, BarChart, CandlestickChart } from 'echarts/charts'
 import {
   GridComponent,
   TooltipComponent,
@@ -349,6 +374,7 @@ use([
   CanvasRenderer,
   LineChart,
   BarChart,
+  CandlestickChart,
   GridComponent,
   TooltipComponent,
   LegendComponent,
@@ -391,6 +417,12 @@ const qualityItems = ref([])
 const qualityIssues = ref([])
 const qualityIssuesLoading = ref(false)
 
+// K 线图表：day=日K，minute=分钟线
+const klineMode = ref('day')
+const minutePeriod = ref('1')
+const klineRows = ref([])
+const klineLoading = ref(false)
+
 // 财务数据
 const finData = ref([])
 const finLoading = ref(false)
@@ -419,29 +451,14 @@ const buffettAiMarkdown = ref('')
 const buffettAiError = ref('')
 const historyVisibleBuffett = ref(false)
 
-function escapeHtmlText(s) {
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-}
+/** 巴菲特报告最终态：与其它流式输出共用同一 markdown 渲染管线 */
+const buffettAiReportHtml = computed(() => renderMarkdown(buffettAiMarkdown.value || ''))
 
-/** 巴菲特模板：先转义防 v-html 截断，再渲染标题/加粗/换行 */
-function formatBuffettReportHtml(md) {
-  let t = escapeHtmlText(md || '')
-  t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-  t = t.replace(/^#### (.+)$/gm, '<h5>$1</h5>')
-  t = t.replace(/^### (.+)$/gm, '<h4>$1</h4>')
-  t = t.replace(/^## (.+)$/gm, '<h3>$1</h3>')
-  t = t.replace(/^# (.+)$/gm, '<h2>$1</h2>')
-  t = t.replace(/\n/g, '<br>')
-  return t
-}
-
-const buffettAiReportHtml = computed(() =>
-  formatBuffettReportHtml(buffettAiMarkdown.value || ''),
-)
+/** 流式增量内容即时渲染，末尾保留闪烁光标 */
+const buffettStreamHtml = computed(() => {
+  const html = renderMarkdown(buffettStreamRaw.value)
+  return html ? `${html}<span class="buffett-stream-caret">\u258D</span>` : ''
+})
 
 const watchlistBtnLoading = ref(false)
 /** 搜索页热门股旁「加自选」按钮 loading */
@@ -551,7 +568,7 @@ function formatQualityIssueTime(value) {
 }
 
 // =========================================================================
-// ECharts 图表配置（当日五价快照连线，不是历史 K 线）
+// ECharts 图表配置（日K / 分钟K 蜡烛图 + 成交量；无 K 线数据时回退当日五价快照）
 // =========================================================================
 /** 从行情宽表按候选列名取第一个可解析数值（兼容千分位） */
 function pickQuoteNumber(extracted, keys) {
@@ -579,7 +596,159 @@ function chartYAxisBoundsFromSeries(data) {
   return { min: minV - margin, max: maxV + margin }
 }
 
-const chartOption = computed(() => {
+/** 解析数值（兼容千分位），非法返回 NaN，由调用方过滤 */
+function parseKlineNumber(value) {
+  const n = parseFloat(String(value ?? '').replace(/,/g, ''))
+  return Number.isFinite(n) ? n : NaN
+}
+
+/** 宽表 rows 归一化为对象数组（rows 可能是数组或对象，列名以 fieldnames 为准） */
+function normalizeKlineRows(table) {
+  const names = table?.fieldnames || table?.fieldNames || []
+  const rows = Array.isArray(table?.rows) ? table.rows : []
+  if (!names.length) return rows.filter((r) => r && (r['日期'] || r['时间']))
+  return rows
+    .map((row) => {
+      const dict = {}
+      names.forEach((name, i) => {
+        if (name != null) dict[name] = cellAt(names, row, i)
+      })
+      return dict
+    })
+    .filter((r) => r['日期'] || r['时间'])
+}
+
+/** 将 klineRows 转换为 ECharts 需要的类目 / K 线 / 成交量数据 */
+const klineChartData = computed(() => {
+  const isDay = klineMode.value === 'day'
+  const categories = []
+  const candles = []
+  const volumes = []
+  for (const row of klineRows.value) {
+    const label = String((isDay ? row['日期'] : row['时间']) ?? '')
+    const open = parseKlineNumber(row['开盘'])
+    const close = parseKlineNumber(row['收盘'])
+    const low = parseKlineNumber(row['最低'])
+    const high = parseKlineNumber(row['最高'])
+    if (!label || [open, close, low, high].some((n) => Number.isNaN(n))) continue
+    categories.push(label)
+    // akshare 字段顺序为 开/收/高/低，candlestick 需要 [open, close, low, high]
+    candles.push([open, close, low, high])
+    const vol = parseKlineNumber(row['成交量'])
+    volumes.push({
+      value: Number.isNaN(vol) ? 0 : vol,
+      itemStyle: { color: close >= open ? '#f6465d' : '#0ecb81' },
+    })
+  }
+  return { categories, candles, volumes }
+})
+
+const hasQuoteSnapshot = computed(() => quotePriceArray.value.some((v) => Number(v) > 0))
+const hasChartData = computed(
+  () => klineChartData.value.candles.length > 0 || hasQuoteSnapshot.value,
+)
+
+function formatKlineAxisLabel(value, isDay) {
+  const s = String(value ?? '')
+  return isDay ? s.slice(2) : s.slice(5, 16)
+}
+
+/** K 线主图：上蜡烛图 + 下成交量（双 grid 共享类目轴） */
+function buildKlineOption() {
+  const { categories, candles, volumes } = klineChartData.value
+  const isDay = klineMode.value === 'day'
+  const mainLabel = isDay ? '日K' : `${minutePeriod.value}分钟`
+  return {
+    animation: false,
+    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+    axisPointer: { link: [{ xAxisIndex: 'all' }] },
+    title: {
+      text: `${stockName.value || stockCode.value} ${mainLabel}K线`,
+      subtext: isDay ? '前复权（qfq）' : '近 5 个交易日',
+      left: 'center',
+      subtextStyle: { fontSize: 11, color: '#8b949e' },
+    },
+    toolbox: {
+      feature: {
+        dataZoom: { yAxisIndex: 'none' },
+        restore: {},
+        saveAsImage: {},
+      },
+    },
+    grid: [
+      { left: 8, right: 16, top: 56, height: '52%', containLabel: true },
+      { left: 8, right: 16, top: '74%', height: '14%', containLabel: true },
+    ],
+    xAxis: [
+      {
+        type: 'category',
+        data: categories,
+        boundaryGap: true,
+        splitLine: { show: false },
+        axisLabel: {
+          formatter: (value) => formatKlineAxisLabel(value, isDay),
+        },
+        min: 'dataMin',
+        max: 'dataMax',
+      },
+      {
+        type: 'category',
+        gridIndex: 1,
+        data: categories,
+        boundaryGap: true,
+        axisLabel: { show: false },
+        axisTick: { show: false },
+        axisLine: { show: false },
+        splitLine: { show: false },
+        min: 'dataMin',
+        max: 'dataMax',
+      },
+    ],
+    yAxis: [
+      {
+        scale: true,
+        axisLabel: { formatter: (value) => Number(value).toFixed(2) },
+        splitLine: { show: false },
+      },
+      {
+        gridIndex: 1,
+        scale: true,
+        splitNumber: 2,
+        axisLabel: { show: false },
+        axisTick: { show: false },
+        axisLine: { show: false },
+        splitLine: { show: false },
+      },
+    ],
+    dataZoom: [
+      { type: 'inside', xAxisIndex: [0, 1], start: 60, end: 100 },
+      { type: 'slider', xAxisIndex: [0, 1], bottom: 6, height: 18, start: 60, end: 100 },
+    ],
+    series: [
+      {
+        name: 'K线',
+        type: 'candlestick',
+        data: candles,
+        itemStyle: {
+          color: '#f6465d',
+          color0: '#0ecb81',
+          borderColor: '#f6465d',
+          borderColor0: '#0ecb81',
+        },
+      },
+      {
+        name: '成交量',
+        type: 'bar',
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        data: volumes,
+      },
+    ],
+  }
+}
+
+/** 回退配置：当日五价快照折线（K 线请求失败时不让图表全空） */
+function buildQuoteSnapshotOption() {
   const seriesData = quotePriceArray.value
   const yBounds = chartYAxisBoundsFromSeries(seriesData)
   return {
@@ -587,7 +756,7 @@ const chartOption = computed(() => {
     grid: { left: 8, right: 16, top: 56, bottom: 40, containLabel: true },
     title: {
       text: stockCode.value ? `${stockName.value || stockCode.value} 当日价位快照` : '',
-      subtext: '由开盘/高/低/收/昨收组成的截面数据，非历史走势；缺字段时可能接近平线',
+      subtext: 'K 线数据不可用，展示开盘/高/低/收/昨收截面数据',
       left: 'center',
       subtextStyle: { fontSize: 11, color: '#8b949e' },
     },
@@ -635,6 +804,27 @@ const chartOption = computed(() => {
       },
     ],
   }
+}
+
+/** 无任何可用数据时的安全空配置 */
+function buildEmptyChartOption() {
+  return {
+    title: {
+      text: stockCode.value ? `${stockName.value || stockCode.value} 暂无K线数据` : '',
+      subtext: '数据源可能限流，稍后重试',
+      left: 'center',
+      subtextStyle: { fontSize: 11, color: '#8b949e' },
+    },
+    xAxis: { type: 'category', data: [] },
+    yAxis: { type: 'value' },
+    series: [],
+  }
+}
+
+const chartOption = computed(() => {
+  if (klineChartData.value.candles.length > 0) return buildKlineOption()
+  if (hasQuoteSnapshot.value) return buildQuoteSnapshotOption()
+  return buildEmptyChartOption()
 })
 
 const quotePriceArray = computed(() => {
@@ -1105,6 +1295,46 @@ async function loadSecondaryAnalysis(seq) {
   }
 }
 
+/** K 线请求序号：快速切换模式/周期时丢弃过期响应 */
+let klineLoadSeq = 0
+
+/**
+ * 加载 K 线数据：日K 走 /market/history，分钟线走 /market/minute。
+ * 失败时置空，由模板显示空状态（数据源限流属预期情况，不抛出）。
+ */
+async function loadKlineData(seq = analysisLoadSeq) {
+  if (!stockCode.value || seq !== analysisLoadSeq) return
+  const mySeq = ++klineLoadSeq
+  klineLoading.value = true
+  try {
+    const res =
+      klineMode.value === 'day'
+        ? await api.get(`/market/history/${stockCode.value}`, { params: { adjust: 'qfq' } })
+        : await api.get(`/market/minute/${stockCode.value}`, {
+            params: { period: minutePeriod.value, days: 1 },
+          })
+    const data = unwrapData(res)
+    if (mySeq !== klineLoadSeq || seq !== analysisLoadSeq) return
+    klineRows.value = normalizeKlineRows(data?.tables?.[0])
+  } catch (e) {
+    if (mySeq === klineLoadSeq) klineRows.value = []
+    console.warn('[K线] 加载失败', e)
+  } finally {
+    if (mySeq === klineLoadSeq) klineLoading.value = false
+  }
+}
+
+function handleKlineModeChange() {
+  klineRows.value = []
+  loadKlineData()
+}
+
+function handleMinutePeriodChange() {
+  if (klineMode.value !== 'minute') return
+  klineRows.value = []
+  loadKlineData()
+}
+
 /**
  * 加载分析数据：先行情（头部 + 图表 Tab），再后台拉财务/概况/股东/舆情。
  */
@@ -1121,6 +1351,7 @@ async function loadAllData() {
   profileData.value = { company_name: '', entries: [] }
   holdersData.value = []
   finData.value = []
+  klineRows.value = []
   buffettAiMarkdown.value = ''
   buffettStreamRaw.value = ''
   buffettAiError.value = ''
@@ -1147,6 +1378,7 @@ async function loadAllData() {
   }
 
   loadSecondaryAnalysis(seq)
+  loadKlineData(seq)
 }
 
 /** 下载当前巴菲特报告为 Markdown 文件 */
@@ -1303,6 +1535,20 @@ async function handleQuickAddWatchlist(code) {
   }
 }
 
+/**
+ * 切换标的统一入口：换标的交给路由 watch 触发加载，
+ * 同一标的才直接重载，避免一次操作打两轮全量请求。
+ */
+function goToStock(code) {
+  searchInput.value = code
+  if (route.params.code === code) {
+    stockCode.value = code
+    loadAllData()
+    return
+  }
+  router.replace(`/analysis/${code}`)
+}
+
 function handleSearch() {
   const code = searchInput.value.trim()
   if (!code) {
@@ -1315,16 +1561,11 @@ function handleSearch() {
     ElMessage.warning('请输入有效的6位股票代码')
     return
   }
-  stockCode.value = match[0]
-  router.replace(`/analysis/${stockCode.value}`)
-  loadAllData()
+  goToStock(match[0])
 }
 
 function selectStock(code) {
-  stockCode.value = code
-  searchInput.value = code
-  router.replace(`/analysis/${code}`)
-  loadAllData()
+  goToStock(code)
 }
 
 // =========================================================================
@@ -1539,6 +1780,15 @@ onActivated(loadFromRoute)
   padding: 18px;
 }
 
+/* K 线切换工具条 */
+.kline-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
 /* 图表：保证宽度参与布局，避免左侧画布被父级 clip */
 .chart-tab-body {
   position: relative;
@@ -1725,20 +1975,15 @@ onActivated(loadFromRoute)
   color: var(--text-muted);
   margin-bottom: 8px;
 }
-.buffett-stream-pre {
-  margin: 0;
-  padding: 14px;
-  background: var(--text-main);
-  color: var(--text-main);
-  border-radius: 8px;
-  font-size: 13px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-word;
+.buffett-stream-body {
   max-height: min(52vh, 520px);
+  padding: 12px 14px;
   overflow-y: auto;
+  background: var(--surface-muted);
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
 }
-.buffett-stream-caret {
+.buffett-stream-body :deep(.buffett-stream-caret) {
   animation: buffett-caret-blink 1s step-end infinite;
   color: var(--success);
 }
@@ -1783,26 +2028,82 @@ onActivated(loadFromRoute)
   line-height: 1.9;
   color: var(--text-regular);
 }
+.buffett-template-body :deep(h1) {
+  padding-bottom: 6px;
+  margin: 18px 0 10px;
+  color: var(--text-main);
+  font-size: 19px;
+  border-bottom: 1px solid var(--line-soft);
+}
 .buffett-template-body :deep(h2) {
-  font-size: 18px;
+  padding-bottom: 6px;
   margin: 16px 0 10px;
   color: var(--text-main);
+  font-size: 18px;
   border-bottom: 1px solid var(--line-soft);
-  padding-bottom: 6px;
 }
 .buffett-template-body :deep(h3) {
-  font-size: 16px;
   margin: 14px 0 8px;
   color: var(--brand);
+  font-size: 16px;
 }
 .buffett-template-body :deep(h4),
 .buffett-template-body :deep(h5) {
-  font-size: 14px;
   margin: 10px 0 6px;
   color: var(--text-regular);
+  font-size: 14px;
 }
-.buffett-template-body :deep(strong) {
-  color: var(--brand);
+.buffett-template-body :deep(p) { margin: 8px 0; }
+.buffett-template-body :deep(ul),
+.buffett-template-body :deep(ol) { margin: 8px 0; padding-left: 22px; }
+.buffett-template-body :deep(li) { margin: 4px 0; }
+.buffett-template-body :deep(strong) { color: var(--brand); }
+.buffett-template-body :deep(blockquote) {
+  margin: 10px 0;
+  padding: 8px 12px;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  border-left: 3px solid var(--brand);
+  border-radius: 0 8px 8px 0;
+}
+.buffett-template-body :deep(table) {
+  display: block;
+  width: 100%;
+  margin: 10px 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.buffett-template-body :deep(th),
+.buffett-template-body :deep(td) {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+  white-space: nowrap;
+}
+.buffett-template-body :deep(th) {
+  background: var(--surface-muted);
+  font-weight: 600;
+}
+.buffett-template-body :deep(code) {
+  padding: 2px 5px;
+  background: var(--surface-muted);
+  border-radius: 4px;
+  font-size: 12px;
+}
+.buffett-template-body :deep(pre) {
+  margin: 10px 0;
+  padding: 12px;
+  background: var(--app-bg);
+  border-radius: 8px;
+  overflow-x: auto;
+}
+.buffett-template-body :deep(pre code) { padding: 0; background: transparent; }
+.buffett-template-body :deep(hr) {
+  height: 1px;
+  margin: 14px 0;
+  border: none;
+  background: var(--line-soft);
 }
 .buffett-error-alert {
   margin-top: 16px;

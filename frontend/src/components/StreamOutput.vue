@@ -48,7 +48,8 @@ export default { name: 'StreamOutput' }
 </script>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { computed } from 'vue'
+import { renderMarkdown } from '@/utils/markdown'
 
 const props = defineProps({
   content: { type: String, default: '' },
@@ -62,28 +63,7 @@ const props = defineProps({
 
 defineEmits(['save', 'download', 'clear'])
 
-function simpleMarkdown(text) {
-  if (!text) return ''
-  let html = text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-  html = html.replace(/^### (.*$)/gim, '<h3>$1</h3>')
-  html = html.replace(/^## (.*$)/gim, '<h2>$1</h2>')
-  html = html.replace(/^# (.*$)/gim, '<h1>$1</h1>')
-  html = html.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-  html = html.replace(/`([^`]+)`/g, '<code>$1</code>')
-  html = html.replace(/^- (.*$)/gim, '<li>$1</li>')
-  html = html.replace(/(<li>.*<\/li>)/s, '<ul>$1</ul>')
-  html = html.replace(/\n\n/g, '</p><p>')
-  html = html.replace(/\n/g, '<br>')
-  html = '<p>' + html + '</p>'
-  return html
-}
-
-const renderedContent = computed(() => {
-  return simpleMarkdown(props.content)
-})
+const renderedContent = computed(() => renderMarkdown(props.content))
 </script>
 
 <style scoped>
@@ -174,6 +154,55 @@ const renderedContent = computed(() => {
   padding: 12px;
   border-radius: 8px;
   overflow-x: auto;
+}
+.content-block :deep(h1) { font-size: 19px; margin: 18px 0 10px; }
+.content-block :deep(h4),
+.content-block :deep(h5),
+.content-block :deep(h6) { font-size: 14px; margin: 12px 0 6px; }
+.content-block :deep(hr) {
+  height: 1px;
+  margin: 14px 0;
+  border: none;
+  background: var(--line-soft);
+}
+.content-block :deep(blockquote) {
+  margin: 10px 0;
+  padding: 8px 12px;
+  color: var(--text-muted);
+  background: var(--surface-muted);
+  border-left: 3px solid var(--brand);
+  border-radius: 0 8px 8px 0;
+}
+/* 表格必须块级滚动，否则长表格会撑破卡片 */
+.content-block :deep(table) {
+  display: block;
+  width: 100%;
+  margin: 10px 0;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.content-block :deep(th),
+.content-block :deep(td) {
+  padding: 6px 10px;
+  border: 1px solid var(--line-soft);
+  text-align: left;
+  white-space: nowrap;
+}
+.content-block :deep(th) {
+  background: var(--surface-muted);
+  font-weight: 600;
+}
+.content-block :deep(a) {
+  color: var(--brand);
+  text-decoration: none;
+}
+.content-block :deep(a:hover) { text-decoration: underline; }
+.content-block :deep(pre code) {
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  font-size: 13px;
 }
 
 .error-block {

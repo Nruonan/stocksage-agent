@@ -62,7 +62,7 @@
                 </div>
               </div>
             </div>
-            <div class="msg-text" v-html="renderContent(msg.content)"></div>
+            <div class="msg-text" v-html="renderMarkdown(msg.content)"></div>
           </div>
         </div>
 
@@ -88,7 +88,7 @@
                 </div>
               </div>
             </div>
-            <div v-if="streamingContent" class="msg-text streaming-text" v-html="renderContent(streamingContent)"></div>
+            <div v-if="streamingContent" class="msg-text streaming-text" v-html="renderMarkdown(streamingContent)"></div>
             <div v-if="currentEmotion" class="msg-emotion">{{ currentEmotion }}</div>
           </div>
         </div>
@@ -166,8 +166,7 @@ export default { name: 'ChatAssistant' }
 <script setup>
 import { computed, ref, nextTick, watch, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
-import { marked } from 'marked'
-import DOMPurify from 'dompurify'
+import { renderMarkdown } from '@/utils/markdown'
 import {
   ArrowDown,
   ChatDotRound,
@@ -286,20 +285,6 @@ onMounted(() => {
   if (props.chatVisible) seedGreeting()
 })
 
-// 链接统一新窗口打开
-DOMPurify.addHook('afterSanitizeAttributes', (node) => {
-  if (node.tagName === 'A') {
-    node.setAttribute('target', '_blank')
-    node.setAttribute('rel', 'noopener noreferrer')
-  }
-})
-
-marked.setOptions({ gfm: true, breaks: true })
-
-function renderContent(text) {
-  if (!text) return ''
-  return DOMPurify.sanitize(marked.parse(String(text)))
-}
 
 async function sendMessage() {
   const text = inputText.value.trim()

@@ -10,6 +10,8 @@ export default defineConfig({
     },
   },
   server: {
+    // 监听 0.0.0.0，允许通过局域网 IP 访问（默认仅 localhost）
+    host: true,
     port: 5173,
     // 开发服启动后预转换常用页面，首次打开/切换更快
     warmup: {

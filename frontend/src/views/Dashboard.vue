@@ -27,6 +27,54 @@
       </el-col>
     </el-row>
 
+    <!-- 行情走势：日K / 分钟线（默认展示自选首只标的） -->
+    <el-card shadow="hover" class="kline-card">
+      <template #header>
+        <div class="card-header">
+          <div class="card-title-row">
+            <span class="card-title">行情走势</span>
+            <el-text size="small" type="info">{{ chartTargetLabel }}</el-text>
+          </div>
+          <div class="kline-toolbar">
+            <el-select
+              v-if="watchlist.length > 0"
+              v-model="chartCode"
+              size="small"
+              class="kline-select"
+            >
+              <el-option
+                v-for="item in watchlist"
+                :key="item.code"
+                :label="`${item.name} ${item.code}`"
+                :value="item.code"
+              />
+            </el-select>
+            <el-radio-group v-model="klineMode" size="small" @change="handleKlineModeChange">
+              <el-radio-button label="day">日K</el-radio-button>
+              <el-radio-button label="minute">分钟</el-radio-button>
+            </el-radio-group>
+            <el-radio-group
+              v-if="klineMode === 'minute'"
+              v-model="minutePeriod"
+              size="small"
+              @change="handleMinutePeriodChange"
+            >
+              <el-radio-button label="1">1分</el-radio-button>
+              <el-radio-button label="5">5分</el-radio-button>
+              <el-radio-button label="15">15分</el-radio-button>
+              <el-radio-button label="30">30分</el-radio-button>
+              <el-radio-button label="60">60分</el-radio-button>
+            </el-radio-group>
+          </div>
+        </div>
+      </template>
+
+      <div v-loading="klineLoading" class="kline-body">
+        <v-chart v-if="hasKlineData" :option="klineOption" autoresize class="kline-chart" />
+        <el-empty v-else :description="klineEmptyText" :image-size="80" />
+      </div>
+    </el-card>
+
     <!-- 自选股 + 热点快讯 双栏，等高填满 -->
     <div class="content-grid">
       <el-card shadow="hover" class="watchlist-card">
@@ -158,11 +206,30 @@ export default { name: 'Dashboard' }
  * 展示市场概览指数卡片、自选股动态表格、热点快讯列表。
  * 数据来源：后端 /api/v1/market, /api/v1/watchlist, /api/v1/news
  */
-import { ref, onMounted, onActivated, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onActivated, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import api from '@/api'
 import NewsDetailDrawer from '@/components/NewsDetailDrawer.vue'
+import VChart from 'vue-echarts'
+import { use } from 'echarts/core'
+import { BarChart, CandlestickChart } from 'echarts/charts'
+import {
+  GridComponent,
+  TooltipComponent,
+  DataZoomComponent,
+} from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
+
+// K 线图所需组件（main.js 未注册 candlestick，此处按个股页同样方式补注册）
+use([
+  CanvasRenderer,
+  BarChart,
+  CandlestickChart,
+  GridComponent,
+  TooltipComponent,
+  DataZoomComponent,
+])
 import {
   WATCHLIST_CHANGED_EVENT,
   DASHBOARD_SNAPSHOT_LS_KEY,
@@ -229,6 +296,27 @@ function writeDashboardSnapshot() {
     )
   } catch (e) {
     console.warn('仪表盘缓存写入失败:', e)
+  }
+}
+
+/**
+ * 局部刷新自选后回写快照：只覆盖自选相关字段并保留原 ts，
+ * 避免指数/快讯被误认为刚刚拉取过。
+ */
+function patchDashboardSnapshotWatchlist() {
+  const snap = readDashboardSnapshot()
+  if (!snap) return
+  try {
+    localStorage.setItem(
+      dashboardSnapshotStorageKey(),
+      JSON.stringify({
+        ...snap,
+        watchlist: watchlist.value,
+        qualityAlerts: qualityAlerts.value,
+      }),
+    )
+  } catch (e) {
+    console.warn('仪表盘缓存更新失败:', e)
   }
 }
 
@@ -530,6 +618,172 @@ function qualityAlertTagType(severity) {
 }
 
 // =========================================================================
+// 行情走势（日K / 分钟K）
+// =========================================================================
+
+/** 图表标的代码；为空表示无自选股，不请求接口 */
+const chartCode = ref('')
+const klineMode = ref('day')
+const minutePeriod = ref('1')
+const klineRows = ref([])
+const klineLoading = ref(false)
+/** 请求序号：切换标的/模式/周期时丢弃过期响应 */
+let klineLoadSeq = 0
+
+/** 当前标的名称+代码（无自选时回落到指数，仅用于展示） */
+const chartTarget = computed(() => {
+  if (!chartCode.value) return { name: '沪深300', code: '' }
+  const hit = watchlist.value.find((item) => item.code === chartCode.value)
+  return { name: hit?.name || chartCode.value, code: chartCode.value }
+})
+
+const chartTargetLabel = computed(() =>
+  chartTarget.value.code
+    ? `${chartTarget.value.name} ${chartTarget.value.code}`
+    : chartTarget.value.name
+)
+
+const klineEmptyText = computed(() =>
+  chartCode.value ? '暂无K线数据，请稍后重试' : '暂无可展示标的，请先添加自选股'
+)
+
+/** 解析数值（兼容千分位），非法返回 NaN，由调用方过滤 */
+function parseKlineNumber(value) {
+  const n = parseFloat(String(value ?? '').replace(/,/g, ''))
+  return Number.isFinite(n) ? n : NaN
+}
+
+/** 宽表 rows 归一化为对象数组（rows 可能是数组或对象，列名以 fieldnames 为准） */
+function normalizeKlineRows(table) {
+  const names = table?.fieldnames || table?.fieldNames || []
+  const rows = Array.isArray(table?.rows) ? table.rows : []
+  if (!names.length) return rows.filter((r) => r && (r['日期'] || r['时间']))
+  return rows
+    .map((row) => {
+      const dict = {}
+      names.forEach((name, i) => {
+        if (name != null) dict[name] = cellAt(names, row, i)
+      })
+      return dict
+    })
+    .filter((r) => r['日期'] || r['时间'])
+}
+
+/** 转换为 ECharts 需要的类目 / K 线 / 成交量数据 */
+const klineChartData = computed(() => {
+  const isDay = klineMode.value === 'day'
+  const categories = []
+  const candles = []
+  const volumes = []
+  for (const row of klineRows.value) {
+    const label = String((isDay ? row['日期'] : row['时间']) ?? '')
+    const open = parseKlineNumber(row['开盘'])
+    const close = parseKlineNumber(row['收盘'])
+    const low = parseKlineNumber(row['最低'])
+    const high = parseKlineNumber(row['最高'])
+    if (!label || [open, close, low, high].some((n) => Number.isNaN(n))) continue
+    categories.push(label)
+    // 源字段顺序为 开/收/高/低，candlestick 需要 [open, close, low, high]
+    candles.push([open, close, low, high])
+    const vol = parseKlineNumber(row['成交量'])
+    volumes.push({
+      value: Number.isNaN(vol) ? 0 : vol,
+      itemStyle: { color: close >= open ? '#f6465d' : '#0ecb81' },
+    })
+  }
+  return { categories, candles, volumes }
+})
+
+const hasKlineData = computed(() => klineChartData.value.candles.length > 0)
+
+function formatKlineAxisLabel(value, isDay) {
+  const s = String(value ?? '')
+  return isDay ? s.slice(2) : s.slice(5, 16)
+}
+
+/** K 线主图：上蜡烛图 + 下成交量（双 grid 共享类目轴） */
+function buildKlineOption() {
+  const { categories, candles, volumes } = klineChartData.value
+  const isDay = klineMode.value === 'day'
+  return {
+    animation: false,
+    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+    axisPointer: { link: [{ xAxisIndex: 'all' }] },
+    grid: [
+      { left: 8, right: 16, top: 12, height: '56%', containLabel: true },
+      { left: 8, right: 16, top: '76%', height: '14%', containLabel: true },
+    ],
+    xAxis: [
+      {
+        type: 'category',
+        data: categories,
+        boundaryGap: true,
+        splitLine: { show: false },
+        axisLabel: {
+          formatter: (value) => formatKlineAxisLabel(value, isDay),
+        },
+        min: 'dataMin',
+        max: 'dataMax',
+      },
+      {
+        type: 'category',
+        gridIndex: 1,
+        data: categories,
+        boundaryGap: true,
+        axisLabel: { show: false },
+        axisTick: { show: false },
+        axisLine: { show: false },
+        splitLine: { show: false },
+        min: 'dataMin',
+        max: 'dataMax',
+      },
+    ],
+    yAxis: [
+      {
+        scale: true,
+        axisLabel: { formatter: (value) => Number(value).toFixed(2) },
+        splitLine: { show: false },
+      },
+      {
+        gridIndex: 1,
+        scale: true,
+        splitNumber: 2,
+        axisLabel: { show: false },
+        axisTick: { show: false },
+        axisLine: { show: false },
+        splitLine: { show: false },
+      },
+    ],
+    dataZoom: [
+      { type: 'inside', xAxisIndex: [0, 1], start: 60, end: 100 },
+      { type: 'slider', xAxisIndex: [0, 1], bottom: 6, height: 16, start: 60, end: 100 },
+    ],
+    series: [
+      {
+        name: 'K线',
+        type: 'candlestick',
+        data: candles,
+        itemStyle: {
+          color: '#f6465d',
+          color0: '#0ecb81',
+          borderColor: '#f6465d',
+          borderColor0: '#0ecb81',
+        },
+      },
+      {
+        name: '成交量',
+        type: 'bar',
+        xAxisIndex: 1,
+        yAxisIndex: 1,
+        data: volumes,
+      },
+    ],
+  }
+}
+
+const klineOption = computed(() => buildKlineOption())
+
+// =========================================================================
 // 数据加载
 // =========================================================================
 
@@ -611,6 +865,70 @@ async function loadQualityAlertsForWatchlist() {
   }
 }
 
+/**
+ * 加载 K 线数据：日K 走 /market/history，分钟线走 /market/minute。
+ * 失败时置空，由模板显示空状态（数据源限流属预期情况，不抛出）。
+ */
+async function loadKlineData() {
+  if (!chartCode.value) {
+    klineRows.value = []
+    klineLoading.value = false
+    return
+  }
+  const mySeq = ++klineLoadSeq
+  const code = chartCode.value
+  klineLoading.value = true
+  try {
+    const res =
+      klineMode.value === 'day'
+        ? await api.get(`/market/history/${code}`, { params: { adjust: 'qfq' } })
+        : await api.get(`/market/minute/${code}`, {
+            params: { period: minutePeriod.value, days: 1 },
+          })
+    if (mySeq !== klineLoadSeq) return
+    const data = res && res.code === 0 ? res.data : null
+    klineRows.value = normalizeKlineRows(data?.tables?.[0])
+  } catch (e) {
+    if (mySeq === klineLoadSeq) klineRows.value = []
+    console.warn('[仪表盘K线] 加载失败', e)
+  } finally {
+    if (mySeq === klineLoadSeq) klineLoading.value = false
+  }
+}
+
+function handleKlineModeChange() {
+  klineRows.value = []
+  loadKlineData()
+}
+
+function handleMinutePeriodChange() {
+  if (klineMode.value !== 'minute') return
+  klineRows.value = []
+  loadKlineData()
+}
+
+/** 自选列表刷新后同步标的：为空则清空，标的失效则回落到首只 */
+watch(
+  watchlist,
+  (list) => {
+    const codes = list.map((item) => item.code).filter(Boolean)
+    if (!codes.length) {
+      chartCode.value = ''
+      return
+    }
+    if (!chartCode.value || !codes.includes(chartCode.value)) {
+      chartCode.value = codes[0]
+    }
+  },
+  { immediate: true }
+)
+
+/** 标的切换（含自动选中首只）后重新拉取 K 线 */
+watch(chartCode, () => {
+  klineRows.value = []
+  loadKlineData()
+})
+
 /** 加载热点快讯 */
 async function loadHotNews() {
   newsLoading.value = true
@@ -643,9 +961,8 @@ async function handleRemoveWatch(row) {
     const res = await api.delete(`/watchlist/${row.code}`)
     if (res.code === 0) {
       ElMessage.success(`已移除 ${row.name}`)
-      clearDashboardSnapshot()
-      await loadDashboardParallel()
-      writeDashboardSnapshot()
+      // 只有自选板块受影响：不重拉指数与热点快讯
+      await refreshWatchlistOnly()
     } else {
       ElMessage.error(res.message || '移除失败')
     }
@@ -673,6 +990,12 @@ async function loadDashboardParallel() {
   ])
 }
 
+/** 只刷新自选板块（含质量预警），不动指数与热点快讯 */
+async function refreshWatchlistOnly() {
+  await loadWatchlist()
+  patchDashboardSnapshotWatchlist()
+}
+
 /**
  * 10 分钟内复用本地快照，不再请求后端（后端妙想链路亦有 TTL 缓存）。
  * KeepAlive 返回本页时通过 onActivated 再次命中快照。
@@ -689,13 +1012,18 @@ async function loadDashboardWithClientCache() {
 
 /**
  * 进入仪表盘时：
- * - 若其它页曾变更自选（localStorage 待刷新标记），跳过快照强制全量拉取，自选必为新；
- * - 否则沿用 TTL 内快照，减轻请求。
+ * - 若其它页曾变更自选（localStorage 待刷新标记），快照仍在 TTL 内则只补拉自选，否则全量拉取；
+ * - 无待刷新标记则沿用 TTL 内快照，减轻请求。
  */
 async function hydrateDashboard() {
   const pendingWl = consumeWatchlistRefreshPending()
   if (pendingWl) {
-    clearDashboardSnapshot()
+    const snap = readDashboardSnapshot()
+    if (snap && Date.now() - snap.ts < DASHBOARD_CACHE_TTL_MS) {
+      applyDashboardSnapshot(snap)
+      await refreshWatchlistOnly()
+      return
+    }
     await loadDashboardParallel()
     writeDashboardSnapshot()
     return
@@ -703,11 +1031,10 @@ async function hydrateDashboard() {
   await loadDashboardWithClientCache()
 }
 
-/** 其他页加入自选后：立即刷新（当前若在仪表盘且组件已挂载会收到事件） */
+/** 其他页加入自选后：只补拉自选板块（指数/快讯与自选无关，保持不动） */
 function onWatchlistChangedExternally() {
-  clearDashboardSnapshot()
   consumeWatchlistRefreshPending()
-  loadDashboardParallel().then(() => writeDashboardSnapshot())
+  refreshWatchlistOnly()
 }
 
 onMounted(() => {
@@ -751,6 +1078,33 @@ onUnmounted(() => {
 /* 指数卡片行 */
 .index-row {
   margin-bottom: 16px;
+}
+
+/* 行情走势卡片 */
+.kline-card {
+  margin-bottom: 16px;
+}
+.kline-card :deep(.el-card__body) {
+  padding: 8px 18px 6px;
+}
+.kline-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.kline-select {
+  width: 180px;
+}
+.kline-body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 340px;
+}
+.kline-chart {
+  width: 100%;
+  height: 340px;
 }
 
 .index-card {

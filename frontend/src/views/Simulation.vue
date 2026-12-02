@@ -611,6 +611,17 @@ async function confirmSell() {
   }
 }
 
+/**
+ * 撤单只影响对应品种：买单解冻资金、卖单恢复可用持仓，委托列表必刷；
+ * 无法判断方向时才回落到全量刷新。
+ */
+function refreshAfterCancel(order) {
+  const side = order?.trade_type
+  if (side === 'buy') return Promise.all([loadBalance(), loadOrders()])
+  if (side === 'sell') return Promise.all([loadPositions(), loadOrders()])
+  return refreshAll()
+}
+
 /** 撤单 */
 async function handleCancelOrder(row) {
   try {
@@ -624,7 +635,7 @@ async function handleCancelOrder(row) {
     })
     if (res.code === 0) {
       ElMessage.success(res.message || '撤单成功')
-      refreshAll()
+      refreshAfterCancel(row)
     } else {
       ElMessage.error(res.message || '撤单失败')
     }
