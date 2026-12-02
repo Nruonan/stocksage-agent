@@ -57,6 +57,8 @@ export function createChatChannel({ onEvent, onStateChange } = {}) {
         connectResolve = null
         resolve()
       }
+      // 需要把 session_id 一并交给上层（后端在 meta 帧里下发），否则会话无法续接
+      dispatch(event)
       return
     }
     if (event.type === 'error' && (event.code === 'auth_failed' || event.code === 'bad_request')) {
@@ -114,6 +116,13 @@ export function createChatChannel({ onEvent, onStateChange } = {}) {
       ws.onclose = () => {
         ws = null
         connectResolve = null
+        // 断连后服务端不会再补 chat.done，必须在这里终结悬挂的 send，避免界面卡住
+        if (pendingReject) {
+          const reject = pendingReject
+          pendingReject = null
+          pendingResolve = null
+          reject(new Error('连接已断开，本次回答未完整结束'))
+        }
         if (!intentionallyClosed) {
           setState('disconnected')
           scheduleReconnect()

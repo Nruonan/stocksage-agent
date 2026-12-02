@@ -56,8 +56,10 @@ def _make_general_chat_stream(
     selected_tools: list[str],
     user_id: str,
     session_id: int | None,
+    stock_code: str = "",
+    stock_name: str = "",
 ):
-    """生成通用金融聊天 NDJSON 流式响应。"""
+    """生成通用金融聊天 NDJSON 流式响应（带着标的时按个股上下文回答）。"""
     try:
         for event in chat_service.iter_general_chat_stream_events(
             message=message,
@@ -65,6 +67,8 @@ def _make_general_chat_stream(
             selected_tools=selected_tools,
             user_id=user_id,
             session_id=session_id,
+            stock_code=stock_code,
+            stock_name=stock_name,
         ):
             yield json.dumps(event, ensure_ascii=False) + "\n"
     except Exception as e:
@@ -107,6 +111,8 @@ async def general_chat_stream(body: ChatRequest, current_user: User = Depends(ge
             body.selected_tools,
             current_user_id(current_user),
             body.session_id,
+            body.stock_code,
+            body.stock_name,
         ),
         media_type="application/x-ndjson",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},

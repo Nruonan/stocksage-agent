@@ -1789,15 +1789,16 @@ def test_chat_stream_loads_database_context_and_saves_chat(monkeypatch):
         "stock_name": "贵州茅台",
     }
     assert captured["text"] == "[股票: 贵州茅台(600519)] 用户问题"
+    # 有服务端会话上下文时不再重复注入前端 history；偏好等 system 段排在最前
     assert captured["history"] == [
-        {"role": "user", "content": "前端历史"},
         {
             "role": "system",
             "content": "## 用户投资偏好\n- 风险承受度: 稳健型\n- 投资风格: 价值投资",
         },
-        {"role": "assistant", "content": "上一轮助手回答"},
         {"role": "system", "content": "历史上下文: 最近保存的分析"},
+        {"role": "assistant", "content": "上一轮助手回答"},
     ]
+    assert captured["context_kwargs"]["session_id"] == 202
     assert captured["conversation_context_kwargs"] == {"user_id": "default", "session_id": 202}
     assert captured["context_kwargs"]["stock_code"] == "600519"
     assert captured["preference_user_id"] == "default"

@@ -1,6 +1,12 @@
 <template>
   <div class="general-chat-page">
-    <ChatAssistant context="general" endpoint="/chat/general/stream" :chat-visible="true" />
+    <ChatAssistant
+      context="general"
+      endpoint="/chat/general/stream"
+      :stockCode="stockCode"
+      :stockName="stockName"
+      :chat-visible="true"
+    />
   </div>
 </template>
 
@@ -9,11 +15,17 @@ export default { name: 'GeneralChat' }
 </script>
 
 <script setup>
-import { onActivated, onMounted } from 'vue'
+import { computed, onActivated, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import ChatAssistant from '@/components/ChatAssistant.vue'
 import { usePreferencesStore } from '@/store/usePreferences'
 
+const route = useRoute()
 const preferencesStore = usePreferencesStore()
+
+/** 个股页「对话」按钮跳转时带上的标的，用于展示上下文并随消息下发 */
+const stockCode = computed(() => String(route.query.code || '').trim())
+const stockName = computed(() => String(route.query.name || '').trim())
 
 async function loadPreferences() {
   await preferencesStore.fetchPreferences()

@@ -16,6 +16,7 @@ from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from app.models.database import async_session_factory
 from app.services import auth_service, chat_service, chat_ws_hub
 
 logger = logging.getLogger(__name__)
@@ -77,9 +78,9 @@ async def _run_generation(
     msg_id: str,
     payload: dict,
     user_id: str,
+    cancel_flag: asyncio.Event,
 ) -> None:
     """执行一轮生成：消费 chat_service 事件流并逐帧推送。"""
-    cancel_flag = chat_ws_hub.register_task(msg_id, ws)
     cancelled = False
     gen = None
     try:
@@ -90,10 +91,10 @@ async def _run_generation(
             selected_tools=payload.get("selected_tools") or [],
             user_id=user_id,
             session_id=payload.get("session_id"),
+            stock_code=payload.get("stock_code") or "",
+            stock_name=payload.get("stock_name") or "",
         )
         if mode == "analysis":
-            kwargs["stock_code"] = payload.get("stock_code") or ""
-            kwargs["stock_name"] = payload.get("stock_name") or ""
             gen = iter(chat_service.iter_chat_stream_events(**kwargs))
         else:
             gen = iter(chat_service.iter_general_chat_stream_events(**kwargs))
@@ -141,7 +142,7 @@ async def _run_generation(
     finally:
         if gen is not None:
             await asyncio.to_thread(_close_gen, gen)
-        chat_ws_hub.finish_task(msg_id)
+        chat_ws_hub.finish_task(user_id, msg_id)
         try:
             await ws.send_json({"type": "chat.done", "id": msg_id, "cancelled": cancelled})
         except Exception:
@@ -158,12 +159,19 @@ async def _send_error(ws: WebSocket, code: str, message: str, msg_id: str | None
         pass
 
 
-def _authenticate(token: str) -> str | None:
-    """校验 JWT，返回 user_id；失败返回 None。"""
+async def _authenticate(token: str) -> str | None:
+    """校验 JWT 并确认账号仍有效；失败返回 None。
+
+    与 HTTP 路径保持一致（dependencies/auth.py）：停用或已删除的账号即使 token 未过期也不能建立会话。
+    """
     user_id = auth_service.decode_user_id_from_token(token)
     if user_id is None:
         return None
-    return str(user_id)
+    async with async_session_factory() as db:
+        user = await auth_service.get_user_by_id(db, user_id)
+    if user is None or not user.is_active:
+        return None
+    return str(user.id)
 
 
 @router.websocket("/ws")
@@ -179,7 +187,7 @@ async def chat_ws(websocket: WebSocket):
             await _send_error(websocket, "bad_request", "首帧必须为 auth")
             await websocket.close(code=4400)
             return
-        user_id = _authenticate(str(frame.get("token") or ""))
+        user_id = await _authenticate(str(frame.get("token") or ""))
         if user_id is None:
             await _send_error(websocket, "auth_failed", "token 无效或已过期")
             await websocket.close(code=4401)
@@ -195,6 +203,19 @@ async def chat_ws(websocket: WebSocket):
     await websocket.send_json({"type": "session.ready", "user_id": user_id})
 
     running_msg_id: str | None = None
+    running_task: asyncio.Task | None = None
+
+    def _on_generation_done(task: asyncio.Task) -> None:
+        nonlocal running_msg_id, running_task
+        running_msg_id = None
+        running_task = None
+        try:
+            task.result()
+        except (asyncio.CancelledError, WebSocketDisconnect):
+            pass
+        except Exception as exc:
+            logger.warning("WS 生成任务异常退出: user=%s error=%s", user_id, exc)
+
     try:
         while True:
             raw = await websocket.receive_text()
@@ -219,7 +240,7 @@ async def chat_ws(websocket: WebSocket):
                 if not content:
                     await _send_error(websocket, "bad_request", "content 不能为空", msg_id)
                     continue
-                if running_msg_id is not None:
+                if running_task is not None and not running_task.done():
                     await _send_error(
                         websocket,
                         "rate_limited",
@@ -228,20 +249,23 @@ async def chat_ws(websocket: WebSocket):
                     )
                     continue
                 running_msg_id = msg_id
-                try:
-                    await _run_generation(
+                cancel_flag = chat_ws_hub.register_task(user_id, msg_id, websocket)
+                # 生成放后台任务，接收循环保持可读，chat.cancel / ping 才能及时处理
+                running_task = asyncio.create_task(
+                    _run_generation(
                         websocket,
                         msg_id=msg_id,
                         payload=frame,
                         user_id=user_id,
+                        cancel_flag=cancel_flag,
                     )
-                finally:
-                    running_msg_id = None
+                )
+                running_task.add_done_callback(_on_generation_done)
                 continue
 
             if frame_type == "chat.cancel":
                 target = str(frame.get("id") or "")
-                if not target or not chat_ws_hub.cancel_task(target):
+                if not target or not chat_ws_hub.cancel_task(user_id, target, websocket):
                     await _send_error(websocket, "bad_request", "无进行中的生成任务", target or None)
                 continue
 
@@ -250,5 +274,14 @@ async def chat_ws(websocket: WebSocket):
         pass
     finally:
         if running_msg_id is not None:
-            chat_ws_hub.cancel_task(running_msg_id)
+            chat_ws_hub.cancel_task(user_id, running_msg_id, websocket)
+        task = running_task
+        if task is not None and not task.done():
+            # 断连时给生成器收尾（落库 + 关闭）留出时间，避免丢掉已有回答
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=3)
+            except asyncio.TimeoutError:
+                logger.warning("WS 生成任务收尾超时: user=%s msg=%s", user_id, running_msg_id)
+            except Exception as exc:
+                logger.debug("WS 生成任务收尾异常: user=%s error=%s", user_id, exc)
         chat_ws_hub.remove_connection(user_id, websocket)

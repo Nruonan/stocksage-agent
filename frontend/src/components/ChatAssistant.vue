@@ -178,6 +178,7 @@ import {
   UserFilled,
 } from '@element-plus/icons-vue'
 import { createChatChannel } from '@/api/chatWs'
+import { scopedStorageKey } from '@/utils/auth'
 import HistoryDrawer from './HistoryDrawer.vue'
 
 const props = defineProps({
@@ -198,7 +199,36 @@ const currentEmotion = ref('')
 const traceBlocks = ref([])
 const traceExpanded = ref(true)
 const msgContainer = ref(null)
-const sessionId = ref(null)
+// 会话 ID 持久化到 sessionStorage（按用户隔离），刷新后仍能续接同一会话
+const CHAT_SESSION_STORAGE_KEY = 'stock_analyzer_chat_session_id'
+
+function readStoredSessionId() {
+  try {
+    const raw = sessionStorage.getItem(scopedStorageKey(CHAT_SESSION_STORAGE_KEY))
+    const id = Number(raw)
+    return Number.isFinite(id) && id > 0 ? id : null
+  } catch {
+    return null
+  }
+}
+
+function persistSessionId(id) {
+  try {
+    const key = scopedStorageKey(CHAT_SESSION_STORAGE_KEY)
+    if (id) sessionStorage.setItem(key, String(id))
+    else sessionStorage.removeItem(key)
+  } catch {
+    /* 隐私模式下不可用，忽略 */
+  }
+}
+
+function applySessionId(id) {
+  const next = id || null
+  sessionId.value = next
+  persistSessionId(next)
+}
+
+const sessionId = ref(readStoredSessionId())
 const buffettToolEnabled = ref(false)
 const selectedTools = computed(() =>
   props.context === 'general' && buffettToolEnabled.value ? ['buffett'] : []
@@ -210,13 +240,15 @@ const contextTitle = computed(() =>
   props.context === 'general' ? '通用金融聊天' : 'AI 对话助手'
 )
 const contextSubtitle = computed(() => {
-  if (props.context === 'general') {
-    return '围绕市场、行业、资产配置和风险控制进行连续对话'
-  }
   const name = (props.stockName || '').trim()
   const code = (props.stockCode || '').trim()
-  if (name && code) return `${name}（${code}）的上下文对话`
-  if (code) return `${code} 的上下文对话`
+  const stockText = name && code ? `${name}（${code}）` : code
+  if (props.context === 'general') {
+    return stockText
+      ? `当前标的 ${stockText}，可围绕它继续追问`
+      : '围绕市场、行业、资产配置和风险控制进行连续对话'
+  }
+  if (stockText) return `${stockText} 的上下文对话`
   return '结合当前个股页面上下文进行分析'
 })
 const sessionLabel = computed(() =>
@@ -246,21 +278,21 @@ function stopGeneration() {
 }
 
 function buildGreetingText() {
+  const name = (props.stockName || '').trim()
+  const code = (props.stockCode || '').trim()
+  const stockText = name && code ? `${name}（${code}）` : code
   if (props.context === 'general') {
+    const ctx = stockText
+      ? `已从个股页带入标的 **${stockText}**，可以直接问它近期的行情、财务、舆情与风险。\n\n`
+      : ''
     return (
       '您好！我是通用金融聊天助手。' +
       '我可以结合您的投资偏好，讨论市场、行业、资产配置、风险控制和投资方法。\n\n' +
+      ctx +
       '请直接输入问题，例如：**按我的偏好，最近应该关注哪些风险？**'
     )
   }
-  const name = (props.stockName || '').trim()
-  const code = (props.stockCode || '').trim()
-  const ctx =
-    name && code
-      ? `当前正在查看 **${name}（${code}）**。`
-      : code
-        ? `当前股票代码 **${code}**。`
-        : ''
+  const ctx = stockText ? `当前正在查看 **${stockText}**。` : ''
   return (
     `您好！我是 AI 对话助手。${ctx ? ctx + ' ' : ''}` +
     '我可以帮您分析舆情与财务数据、提供投资参考与风险提示、解答股票相关问题。\n\n' +
@@ -313,6 +345,7 @@ async function sendMessage() {
       history: messages.value
         .slice(0, -1)
         .filter((msg) => !msg.ephemeral)
+        .slice(-12)
         .map(({ role, content }) => ({ role, content })),
     })
 
@@ -327,6 +360,16 @@ async function sendMessage() {
       })
     }
   } catch (e) {
+    // 中断/断连时保留已经流出的内容，避免用户看着答案凭空消失
+    const partial = (streamingContent.value || '').trim()
+    if (partial) {
+      messages.value.push({
+        role: 'assistant',
+        content: `${partial}\n\n（回答中断，未完整结束）`,
+        trace: null,
+        traceExpanded: false,
+      })
+    }
     ElMessage.error('对话失败: ' + (e.message || '未知错误'))
   } finally {
     isStreaming.value = false
@@ -343,7 +386,7 @@ function handleChatEvent(event) {
   switch (event.type) {
     case 'session.ready':
       if (event.session_id) {
-        sessionId.value = event.session_id
+        applySessionId(event.session_id)
       }
       break
     case 'chat.thinking':
@@ -381,7 +424,7 @@ function handleChatEvent(event) {
 }
 
 function clearChat() {
-  sessionId.value = null
+  applySessionId(null)
   messages.value = []
   streamingContent.value = ''
   traceBlocks.value = []
@@ -391,7 +434,7 @@ function clearChat() {
 }
 
 function startNewChat() {
-  sessionId.value = null
+  applySessionId(null)
   messages.value = []
   streamingContent.value = ''
   currentThinking.value = ''
@@ -403,7 +446,7 @@ function startNewChat() {
 function loadSessionFromHistory(payload) {
   const session = payload?.session || {}
   const sessionMessages = Array.isArray(payload?.messages) ? payload.messages : []
-  sessionId.value = session.id || payload?.session_id || null
+  applySessionId(session.id || payload?.session_id || null)
   messages.value = sessionMessages
     .filter((msg) => msg.role === 'user' || msg.role === 'assistant')
     .map((msg) => ({ role: msg.role, content: msg.content || '' }))

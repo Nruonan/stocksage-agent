@@ -340,7 +340,7 @@ def _stream_final_answer(user_message: str, history: list, evidence_context: str
         yield llm_start_event("chat.general.pipeline", settings)
         started_at = start_timer()
         messages = [{"role": "system", "content": FINAL_ANSWER_PROMPT}]
-        messages.extend(compact_history(history, max_messages=6, max_chars=3000))
+        messages.extend(compact_history(history, max_messages=6, max_chars=4500))
         messages.append({"role": "system", "content": evidence_context})
         messages.append({"role": "user", "content": user_message})
 

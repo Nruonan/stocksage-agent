@@ -42,9 +42,21 @@ def _chat_session_title(text: str, fallback: str) -> str:
 
 
 def _estimate_token_count(content: str) -> int:
+    """粗估 token：中日韩字符按 1 字 1 token，其余字符按 4 字符 1 token。"""
     if not content:
         return 0
-    return max(1, len(content) // 4)
+    cjk = sum(1 for ch in content if _is_cjk(ch))
+    other = len(content) - cjk
+    return max(1, cjk + (other + 3) // 4)
+
+
+def _is_cjk(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3000 <= code <= 0x303F
+        or 0xFF00 <= code <= 0xFFEF
+    )
 
 
 def event_content(event: Any) -> str:

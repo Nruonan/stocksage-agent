@@ -86,26 +86,33 @@ async def save_analysis(
 async def get_chat_context_messages(
     user_id: str = "default",
     stock_code: Optional[str] = None,
+    session_id: Optional[int] = None,
     recent_chat_limit: int = 3,
     stock_analysis_limit: int = 3,
     max_chars: int = 4000,
 ) -> list[dict]:
-    """读取最近历史记录，压缩为可传给 coordinator 的上下文消息。"""
+    """读取最近历史记录，压缩为可传给 coordinator 的上下文消息。
+
+    传入 session_id 时只补充个股深度分析摘要：当轮会话的问答已经由
+    record_service.get_recent_conversation_context_messages 提供，
+    这里再取 type='chat' 记录会造成同一轮内容重复注入和跨会话串台。
+    """
     try:
         records: list[AnalysisHistory] = []
         seen_ids: set[int] = set()
         async with async_session_factory() as db:
-            chat_stmt = (
-                select(AnalysisHistory)
-                .where(AnalysisHistory.user_id == user_id, AnalysisHistory.type == "chat")
-                .order_by(AnalysisHistory.created_at.desc())
-                .limit(recent_chat_limit)
-            )
-            chat_result = await db.execute(chat_stmt)
-            for record in chat_result.scalars().all():
-                records.append(record)
-                if record.id is not None:
-                    seen_ids.add(record.id)
+            if session_id is None:
+                chat_stmt = (
+                    select(AnalysisHistory)
+                    .where(AnalysisHistory.user_id == user_id, AnalysisHistory.type == "chat")
+                    .order_by(AnalysisHistory.created_at.desc())
+                    .limit(recent_chat_limit)
+                )
+                chat_result = await db.execute(chat_stmt)
+                for record in chat_result.scalars().all():
+                    records.append(record)
+                    if record.id is not None:
+                        seen_ids.add(record.id)
 
             if stock_code:
                 stock_stmt = (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import os
 import time
@@ -32,6 +33,8 @@ from .tool_registry import (
     query_registered_tool,
     tool_registry_context,
 )
+
+logger = logging.getLogger(__name__)
 
 
 COORD_DATA_MAX_CHARS = 2200
@@ -182,8 +185,8 @@ def _select_agents(message: str, history: list) -> list[str]:
         parsed = _parse_route_text(getattr(result, "content", "") or str(result))
         if parsed is not None:
             return parsed
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("路由 LLM 调用失败，降级为关键词路由: error=%s", exc)
     return _keyword_route(message)
 
 
@@ -228,7 +231,7 @@ def _build_clarification_event(message: str, history: list, agents_to_call: list
         questions.append("如果需要投资参考，也可以补充投资期限、风险承受度或仓位约束。")
     content = "为了给出更准确的分析，需要先澄清：\n" + "\n".join(f"- {item}" for item in questions)
     return {
-        "type": "thinking",
+        "type": "delta",
         "stage": "clarification_needed",
         "content": content,
         "questions": questions,

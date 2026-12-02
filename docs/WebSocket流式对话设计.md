@@ -26,7 +26,7 @@
 
 ### 端点
 ```
-ws://{host}/api/chat/ws
+ws://{host}/api/v1/chat/ws      # chat_ws.py 的 router prefix=/chat，main.py 注册时再加 prefix=/api/v1
 ```
 
 ### 认证
@@ -90,7 +90,7 @@ backend/app/services/chat_ws_hub.py   # 新增：连接管理（user_id → 连�
 
 - `chat_ws.py`：FastAPI `WebSocket` 端点。职责：收帧 → 校验 → 分发；每个连接一个 receive 协程。
 - `chat_ws_hub.py`：
-  - `register_task(msg_id, asyncio.Task)` / `cancel_task(msg_id)`：支撑 `chat.cancel`。
+  - `register_task(user_id, msg_id, ws)` / `cancel_task(user_id, msg_id, ws)`：支撑 `chat.cancel`；键含 user_id，避免不同客户端撞同一个 msg_id 时互相覆盖或互相取消。
   - `push_to_user(user_id, event)`：服务端主动推送入口（后续推荐异步结果复用）。
 - Agent 侧改动：复用 `chat_service.iter_general_chat_stream_events()` 现有事件生成器，仅新增一个 **WS 适配层**把 `to_ndjson_event()` 的输出改名映射为 §3.2 的 type（`delta→chat.delta` 等），**不动 Agent 核心**。`tool_start` 事件在 `core/execution.py` 工具调用前后补发（优化项 #9）。
 

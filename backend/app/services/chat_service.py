@@ -1,8 +1,12 @@
 """
 AI 对话助手服务层 — 协调者 Agent NDJSON 事件迭代（实现方案约定）
+
+一轮对话顺序固定为：建/取会话 → 占会话锁 → 装载上下文 → 落用户消息 → 流式生成 →
+finally 中落助手消息与分析历史（异常/取消时保留已生成的部分）。
 """
 
 import logging
+import threading
 from typing import Any, Iterator, List
 
 from app.services import history_service, record_service
@@ -12,6 +16,26 @@ from app.services import session_insight_service
 
 
 logger = logging.getLogger(__name__)
+
+# 会话级互斥：同一会话同时只允许一轮生成，避免并发交错落库/上下文互相污染
+_SESSION_LOCKS: dict[int, threading.Lock] = {}
+_SESSION_LOCKS_GUARD = threading.Lock()
+_SESSION_LOCKS_MAX = 256
+
+
+def _acquire_session_lock(session_id: int) -> threading.Lock | None:
+    """非阻塞占用会话锁；已被占用返回 None。"""
+    with _SESSION_LOCKS_GUARD:
+        if len(_SESSION_LOCKS) > _SESSION_LOCKS_MAX:
+            for stale_id, lock in list(_SESSION_LOCKS.items()):
+                if not lock.locked():
+                    _SESSION_LOCKS.pop(stale_id, None)
+        lock = _SESSION_LOCKS.setdefault(session_id, threading.Lock())
+    return lock if lock.acquire(blocking=False) else None
+
+
+def _release_session_lock(lock: threading.Lock) -> None:
+    lock.release()
 
 
 def iter_chat_stream_events(
@@ -31,7 +55,7 @@ def iter_chat_stream_events(
     text = message
     code = (stock_code or "").strip()
     name = (stock_name or "").strip()
-    if (code or name).strip() and not general_chat:
+    if code or name:
         text = f"[股票: {name}({code})] {message}"
 
     session_result = history_service.run_async_history_call(
@@ -55,95 +79,73 @@ def iter_chat_stream_events(
     else:
         logger.warning("创建对话会话失败: user=%s error=%s", user_id, session_result.get("error"))
 
-    conversation_context = history_service.run_async_history_call(
-        record_service.get_recent_conversation_context_messages(
-            user_id=user_id,
-            session_id=active_session_id,
-        )
-    )
-    preference_context = _load_preference_context(user_id)
-    db_context = history_service.run_async_history_call(
-        history_service.get_chat_context_messages(user_id=user_id, stock_code=code or None)
-    )
+    session_lock = None
     if active_session_id is not None:
-        save_user_result = history_service.run_async_history_call(
-            record_service.save_conversation_message(
-                session_id=active_session_id,
-                user_id=user_id,
-                role="user",
-                content=message,
-                stock_code=code or None,
-                stock_name=name or None,
-            )
-        )
-        if not save_user_result.get("success"):
-            logger.warning("保存用户对话消息失败: session=%s error=%s", active_session_id, save_user_result.get("error"))
-
-    merged_history = list(history or [])
-    if preference_context:
-        merged_history.append({"role": "system", "content": preference_context})
-    insight_context = session_insight_service.build_context_text(user_id)
-    if insight_context:
-        merged_history.append({"role": "system", "content": insight_context})
-    merged_history.extend(conversation_context or [])
-    merged_history.extend(db_context or [])
+        session_lock = _acquire_session_lock(active_session_id)
+        if session_lock is None:
+            yield {
+                "type": "error",
+                "content": "当前会话正在生成回答，请稍候再试",
+                "message": "当前会话正在生成回答，请稍候再试",
+            }
+            return
 
     assistant_parts: list[str] = []
     summary_parts: list[str] = []
-    stream = (
-        asys.general_chat_stream(text, merged_history, selected_tools=selected_tools or [])
-        if general_chat
-        else asys.chat_stream(text, merged_history)
-    )
-    for event in stream:
-        if isinstance(event, dict):
-            if event.get("type") == "delta":
-                assistant_parts.append(event.get("content") or event.get("text") or "")
-            elif event.get("type") == "summary":
-                summary_parts.append(event.get("content") or event.get("text") or "")
-        yield event
+    try:
+        merged_history = _build_merged_history(
+            history=history,
+            user_id=user_id,
+            session_id=active_session_id,
+            stock_code=code,
+        )
 
-    assistant_text = "".join(assistant_parts).strip()
-    if assistant_text:
-        content = f"## 用户问题\n{message}\n\n## 助手回答\n{assistant_text}"
-        summary_text = "\n".join(part.strip() for part in summary_parts if part and part.strip())
-        if summary_text:
-            content += f"\n\n**总结**: {summary_text}"
         if active_session_id is not None:
-            save_assistant_result = history_service.run_async_history_call(
+            save_user_result = history_service.run_async_history_call(
                 record_service.save_conversation_message(
                     session_id=active_session_id,
                     user_id=user_id,
-                    role="assistant",
-                    content=assistant_text,
+                    role="user",
+                    content=message,
                     stock_code=code or None,
                     stock_name=name or None,
                 )
             )
-            if not save_assistant_result.get("success"):
+            if not save_user_result.get("success"):
                 logger.warning(
-                    "保存助手对话消息失败: session=%s error=%s",
+                    "保存用户对话消息失败: session=%s error=%s",
                     active_session_id,
-                    save_assistant_result.get("error"),
+                    save_user_result.get("error"),
                 )
-        save_kwargs = {
-            "analysis_type": "chat",
-            "content": content,
-            "stock_code": code or None,
-            "stock_name": name or None,
-            "title": f"{name or code or '通用金融'} AI 对话",
-        }
-        if user_id != "default":
-            save_kwargs["user_id"] = user_id
-        history_service.run_async_history_call(
-            history_service.save_analysis(**save_kwargs)
+
+        stream = (
+            asys.general_chat_stream(text, merged_history, selected_tools=selected_tools or [])
+            if general_chat
+            else asys.chat_stream(text, merged_history)
         )
+        for event in stream:
+            if isinstance(event, dict):
+                if event.get("type") == "delta":
+                    assistant_parts.append(event.get("content") or event.get("text") or "")
+                elif event.get("type") == "summary":
+                    summary_parts.append(event.get("content") or event.get("text") or "")
+            yield event
+    finally:
+        # 流被异常/取消/断连截断时也要落库，避免留下「只有提问没有回答」的脏记录
         try:
-            history_service.run_async_history_call(
-                session_insight_service.rebuild_user_insights(user_id)
+            _persist_turn(
+                user_id=user_id,
+                session_id=active_session_id,
+                message=message,
+                stock_code=code,
+                stock_name=name,
+                assistant_parts=assistant_parts,
+                summary_parts=summary_parts,
             )
         except Exception as exc:
-            logger.debug("重建会话洞察失败: user=%s error=%s", user_id, exc)
+            logger.warning("保存本轮对话失败: session=%s error=%s", active_session_id, exc)
+        if session_lock is not None:
+            _release_session_lock(session_lock)
 
 
 def iter_general_chat_stream_events(
@@ -152,18 +154,121 @@ def iter_general_chat_stream_events(
     selected_tools: list[str] | None = None,
     user_id: str = "default",
     session_id: int | None = None,
+    stock_code: str = "",
+    stock_name: str = "",
 ) -> Iterator[dict]:
-    """通用金融聊天流：独立于股票 Agent 路由。"""
+    """通用金融聊天流：独立于股票 Agent 路由；携带标的时按个股上下文回答。"""
     yield from iter_chat_stream_events(
         message=message,
-        stock_code="",
-        stock_name="",
+        stock_code=stock_code,
+        stock_name=stock_name,
         history=history,
         selected_tools=selected_tools or [],
         user_id=user_id,
         session_id=session_id,
         general_chat=True,
     )
+
+
+def _build_merged_history(
+    *,
+    history: List[Any] | None,
+    user_id: str,
+    session_id: int | None,
+    stock_code: str,
+) -> list[Any]:
+    """拼装送给模型的历史。
+
+    偏好、长期记忆、历史分析摘要放在最前面（下游 compact_history 会固定保留开头 system 段）；
+    对话上下文只取一个权威来源：有服务端会话消息时用会话消息，否则回落到前端传入的 history，
+    避免同一轮问答被重复注入。
+    """
+    merged: list[Any] = []
+
+    preference_context = _load_preference_context(user_id)
+    if preference_context:
+        merged.append({"role": "system", "content": preference_context})
+    insight_context = _load_insight_context(user_id)
+    if insight_context:
+        merged.append({"role": "system", "content": insight_context})
+
+    db_context = history_service.run_async_history_call(
+        history_service.get_chat_context_messages(
+            user_id=user_id,
+            stock_code=stock_code or None,
+            session_id=session_id,
+        )
+    )
+    merged.extend(db_context or [])
+
+    conversation_context = history_service.run_async_history_call(
+        record_service.get_recent_conversation_context_messages(
+            user_id=user_id,
+            session_id=session_id,
+        )
+    )
+    if conversation_context:
+        merged.extend(conversation_context)
+    else:
+        merged.extend(item for item in (history or []) if isinstance(item, dict))
+    return merged
+
+
+def _persist_turn(
+    *,
+    user_id: str,
+    session_id: int | None,
+    message: str,
+    stock_code: str,
+    stock_name: str,
+    assistant_parts: list[str],
+    summary_parts: list[str],
+) -> None:
+    """落库本轮助手回答与分析历史；只保存已经生成出来的内容。"""
+    assistant_text = "".join(assistant_parts).strip()
+    if not assistant_text:
+        return
+
+    if session_id is not None:
+        save_assistant_result = history_service.run_async_history_call(
+            record_service.save_conversation_message(
+                session_id=session_id,
+                user_id=user_id,
+                role="assistant",
+                content=assistant_text,
+                stock_code=stock_code or None,
+                stock_name=stock_name or None,
+            )
+        )
+        if not save_assistant_result.get("success"):
+            logger.warning(
+                "保存助手对话消息失败: session=%s error=%s",
+                session_id,
+                save_assistant_result.get("error"),
+            )
+
+    content = f"## 用户问题\n{message}\n\n## 助手回答\n{assistant_text}"
+    summary_text = "\n".join(part.strip() for part in summary_parts if part and part.strip())
+    if summary_text:
+        content += f"\n\n**总结**: {summary_text}"
+
+    save_kwargs = {
+        "analysis_type": "chat",
+        "content": content,
+        "stock_code": stock_code or None,
+        "stock_name": stock_name or None,
+        "title": f"{stock_name or stock_code or '通用金融'} AI 对话",
+    }
+    if user_id != "default":
+        save_kwargs["user_id"] = user_id
+    history_service.run_async_history_call(history_service.save_analysis(**save_kwargs))
+
+    try:
+        history_service.run_async_history_call(
+            session_insight_service.rebuild_user_insights(user_id)
+        )
+    except Exception as exc:
+        logger.warning("重建会话洞察失败: user=%s error=%s", user_id, exc)
 
 
 async def _get_preference_context(user_id: str) -> str:
@@ -175,5 +280,13 @@ def _load_preference_context(user_id: str) -> str:
     try:
         return (history_service.run_async_history_call(_get_preference_context(user_id)) or "").strip()
     except Exception as exc:
-        logger.debug("读取用户偏好上下文失败: user=%s error=%s", user_id, exc)
+        logger.warning("读取用户偏好上下文失败: user=%s error=%s", user_id, exc)
+        return ""
+
+
+def _load_insight_context(user_id: str) -> str:
+    try:
+        return (session_insight_service.build_context_text(user_id) or "").strip()
+    except Exception as exc:
+        logger.warning("读取会话洞察上下文失败: user=%s error=%s", user_id, exc)
         return ""

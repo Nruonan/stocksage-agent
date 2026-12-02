@@ -62,7 +62,7 @@
 </template>
 
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { prefetchRouteByNavPath } from '@/router/route-loaders.js'
 import { useAuthStore } from '@/store/useAuth'
@@ -79,7 +79,7 @@ import {
 } from '@element-plus/icons-vue'
 
 /** 与各页面 <script> export default { name } 一致，供 KeepAlive 命中缓存 */
-const cachedViews = [
+const CACHED_VIEW_NAMES = [
   'Dashboard',
   'StockAnalysis',
   'StockScreener',
@@ -88,6 +88,8 @@ const cachedViews = [
   'GeneralChat',
   'PreferenceSettings',
 ]
+/** 可清空的缓存名单：登出时置空以强制卸载缓存实例（关闭聊天 WS、丢弃上一账号消息） */
+const cachedViews = ref([...CACHED_VIEW_NAMES])
 
 /** 侧栏项：icon 为组件对象，供 :is 渲染（避免标签名与原生 HTML 冲突） */
 const sidebarNav = [
@@ -128,10 +130,15 @@ function handleSearch() {
 
 
 
-function handleLogout() {
+async function handleLogout() {
+  // 先清空 KeepAlive 白名单并等一次渲染：强制卸载缓存页面（关闭聊天 WS、丢弃上一账号的消息与 session_id）
+  cachedViews.value = []
+  await nextTick()
   auth.logout()
   preferencesStore.resetState()
-  router.replace('/login')
+  await router.replace('/login')
+  await nextTick()
+  cachedViews.value = [...CACHED_VIEW_NAMES]
 }
 </script>
 

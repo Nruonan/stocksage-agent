@@ -34,7 +34,7 @@
 | AI 舆情分析 | 部分已保存 | `agent_api.py` 收集 `delta` 内容后后台线程调用 `history_service.save_analysis(type=sentiment)` |
 | AI 数据分析 | 部分已保存 | 同上，保存为 `type=data_analysis` |
 | 巴菲特流式评估 | 未完整保存 | `buffett_service.iter_buffett_ai_report_events()` 当前只流式 yield 事件，没有在完成后落库 |
-| AI 对话助手 | 未完整保存 | `chat_service.iter_chat_stream_events()` 只把前端传入的 `history` 交给 Agent，不主动从数据库读取，也没有把本轮问答保存入库 |
+| AI 对话助手 | 已保存 | `chat_service.iter_chat_stream_events()` 按 `session_id` 装载服务端会话上下文，并在 `finally` 中落 `conversation_messages` + `analysis_history`（异常/取消也保存已生成部分） |
 | 历史记录查询 | 已有接口 | `/api/v1/history/list`、详情、删除、清空 |
 
 ### 为什么会感觉“数据库没有作用”

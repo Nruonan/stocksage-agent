@@ -14,35 +14,38 @@ from fastapi import WebSocket
 
 logger = logging.getLogger(__name__)
 
-# msg_id -> 进行中的生成任务句柄（cancel 标志 + 所属 WebSocket）
-_running_tasks: dict[str, dict[str, Any]] = {}
+# (user_id, msg_id) -> 进行中的生成任务句柄（cancel 标志 + 所属 WebSocket）
+# 用用户维度做键，避免不同客户端撞同一个 msg_id 时互相覆盖或互相取消
+_running_tasks: dict[tuple[str, str], dict[str, Any]] = {}
 # user_id -> 活跃连接集合（服务端主动推送用）
 _user_connections: dict[str, set[WebSocket]] = {}
 
 
-def register_task(msg_id: str, ws: WebSocket) -> asyncio.Event:
+def register_task(user_id: str, msg_id: str, ws: WebSocket) -> asyncio.Event:
     """注册一条进行中的生成任务，返回取消标志。"""
     cancel_flag = asyncio.Event()
-    _running_tasks[msg_id] = {"ws": ws, "cancel": cancel_flag}
+    _running_tasks[(user_id, msg_id)] = {"ws": ws, "cancel": cancel_flag}
     return cancel_flag
 
 
-def cancel_task(msg_id: str) -> bool:
-    """请求取消生成任务；任务不存在返回 False。"""
-    task = _running_tasks.get(msg_id)
+def cancel_task(user_id: str, msg_id: str, ws: WebSocket | None = None) -> bool:
+    """请求取消生成任务；任务不存在或不属于该连接时返回 False。"""
+    task = _running_tasks.get((user_id, msg_id))
     if not task:
+        return False
+    if ws is not None and task["ws"] is not ws:
         return False
     task["cancel"].set()
     return True
 
 
-def finish_task(msg_id: str) -> None:
+def finish_task(user_id: str, msg_id: str) -> None:
     """生成结束（正常/异常/取消）后注销。"""
-    _running_tasks.pop(msg_id, None)
+    _running_tasks.pop((user_id, msg_id), None)
 
 
-def is_running(msg_id: str) -> bool:
-    return msg_id in _running_tasks
+def is_running(user_id: str, msg_id: str) -> bool:
+    return (user_id, msg_id) in _running_tasks
 
 
 def add_connection(user_id: str, ws: WebSocket) -> None:
