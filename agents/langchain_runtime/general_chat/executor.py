@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeoutError
 from typing import Callable
-
 from agents.text_truncation import truncate_at_natural_boundary
 
 from .evidence import ToolExecutionResult
@@ -26,6 +25,21 @@ CATEGORY_BY_TOOL = {
     "buffett": "value_investing",
 }
 
+
+# 工具调用专用有界线程池，避免每次调用新建线程；LLM 类工具给更长超时
+_TOOL_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gc-tool")
+_LLM_TOOL_TIMEOUT = 200
+_DEFAULT_TOOL_TIMEOUT = 45
+
+
+def _call_tool_with_timeout(func: ToolFunc, query: str, tool: str) -> str:
+    timeout = _LLM_TOOL_TIMEOUT if tool in {"advisor", "buffett", "sentiment_ai"} else _DEFAULT_TOOL_TIMEOUT
+    future = _TOOL_EXECUTOR.submit(func, query)
+    try:
+        return future.result(timeout=timeout)
+    except FutureTimeoutError:
+        future.cancel()
+        raise TimeoutError(f"工具 {tool} 调用超时：超过 {timeout} 秒")
 
 def execute_tool_plan(
     plan: ToolPlanResult,
@@ -100,7 +114,7 @@ def _execute_step(
         return ToolExecutionResult(
             tool=step.tool,
             input=query,
-            output=func(query),
+            output=_call_tool_with_timeout(func, query, step.tool),
             category=CATEGORY_BY_TOOL.get(step.tool, "general"),
         )
     except Exception as exc:

@@ -177,7 +177,7 @@ def _select_agents(message: str, history: list) -> list[str]:
 
     try:
         model = create_chat_model(temperature=0, max_tokens=256, streaming=False)
-        compact = compact_history(history, max_messages=6, max_chars=3000)
+        compact = compact_history(history, profile="standard")
         messages = [{"role": "system", "content": ROUTER_PROMPT}]
         messages.extend(compact)
         messages.append({"role": "user", "content": message})
@@ -403,7 +403,7 @@ def _handle_general(
             middleware=[handle_tool_errors],
         )
         messages = []
-        messages.extend(compact_history(history, max_messages=6, max_chars=3000))
+        messages.extend(compact_history(history, profile="standard"))
         selected_context = optional_tool_context(selected_tools)
         if selected_context:
             messages.append(

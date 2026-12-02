@@ -4,9 +4,9 @@
 加载巴菲特投资思维参考文件，构建价值投资评估框架，
 供API路由层和智能体层调用。
 """
-
 import sys
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -518,10 +518,21 @@ def prepare_buffett_ai_messages(stock_code: str, stock_name: str = "") -> Dict[s
         from app.services.news_service import analyze_sentiment
         from app.services.analysis_service import _extract_stock_name, _format_data_section
 
-        quote_data = get_stock_quote(code)
-        financial_data = get_stock_financial(code)
-        profile_data = get_stock_profile(code)
-        sentiment_data = analyze_sentiment(code)
+        def _fetch_all():
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = {
+                    "quote": pool.submit(get_stock_quote, code),
+                    "financial": pool.submit(get_stock_financial, code),
+                    "profile": pool.submit(get_stock_profile, code),
+                    "sentiment": pool.submit(analyze_sentiment, code),
+                }
+                return {key: future.result() for key, future in futures.items()}
+
+        data = _fetch_all()
+        quote_data = data["quote"]
+        financial_data = data["financial"]
+        profile_data = data["profile"]
+        sentiment_data = data["sentiment"]
 
         name = (stock_name or "").strip() or _extract_stock_name(profile_data) or code
 

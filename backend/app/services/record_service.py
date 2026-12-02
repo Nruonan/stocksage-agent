@@ -17,6 +17,7 @@ from sqlalchemy import func, select
 from app.models.analysis_run import AnalysisArtifact, AnalysisEvent, AnalysisRun
 from app.models.conversation import ConversationMessage, ConversationSession
 from app.models.database import async_session_factory
+from agents.text_truncation import estimate_tokens
 
 
 logger = logging.getLogger(__name__)
@@ -42,21 +43,8 @@ def _chat_session_title(text: str, fallback: str) -> str:
 
 
 def _estimate_token_count(content: str) -> int:
-    """粗估 token：中日韩字符按 1 字 1 token，其余字符按 4 字符 1 token。"""
-    if not content:
-        return 0
-    cjk = sum(1 for ch in content if _is_cjk(ch))
-    other = len(content) - cjk
-    return max(1, cjk + (other + 3) // 4)
-
-
-def _is_cjk(ch: str) -> bool:
-    code = ord(ch)
-    return (
-        0x4E00 <= code <= 0x9FFF
-        or 0x3000 <= code <= 0x303F
-        or 0xFF00 <= code <= 0xFFEF
-    )
+    """落库 token 统计；与上下文预算共用 agents.text_truncation.estimate_tokens 的口径。"""
+    return estimate_tokens(content)
 
 
 def event_content(event: Any) -> str:

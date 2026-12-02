@@ -16,6 +16,9 @@ from agents.langchain_runtime.tool_registry import all_tool_descriptors
 ToolFunc = Callable[[str], str]
 _RETRYABLE_TOOLS = {"tavily_search", "mx_search", "structured_market_data"}
 _MAX_RETRIES = 1
+# 复用有界线程池：批量并行与单个工具调用都不再每次新建池，超时后孤儿线程也有上限
+_BATCH_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="agent-batch")
+_TOOL_EXECUTOR = ThreadPoolExecutor(max_workers=16, thread_name_prefix="agent-tool")
 
 
 def build_tool_batches(steps: list[ToolStep]) -> list[list[ToolStep]]:
@@ -76,11 +79,12 @@ def execute_plan(
                 index, step = steps_to_execute[0]
                 indexed_results[index] = _execute_step(step, tool_funcs)
             elif steps_to_execute:
-                max_workers = max(1, min(len(steps_to_execute), max_parallel_tools))
-                with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                    futures = [executor.submit(_execute_step, step, tool_funcs) for _, step in steps_to_execute]
-                    for (index, _), future in zip(steps_to_execute, futures, strict=True):
-                        indexed_results[index] = future.result()
+                futures = [
+                    (index, _BATCH_EXECUTOR.submit(_execute_step, step, tool_funcs))
+                    for index, step in steps_to_execute
+                ]
+                for index, future in futures:
+                    indexed_results[index] = future.result()
 
             batch_results = [indexed_results[index] for index in range(len(batch))]
             batch_results.extend(_execute_fallbacks(batch_results, tool_funcs))
@@ -360,17 +364,12 @@ def _refresh_tool_result_metadata(result: ToolExecutionResult) -> dict:
 
 
 def _call_tool_with_timeout(tool_func: ToolFunc, query: str, timeout_seconds: int) -> str:
-    executor = ThreadPoolExecutor(max_workers=1)
-    future = executor.submit(tool_func, query)
+    future = _TOOL_EXECUTOR.submit(tool_func, query)
     try:
         return future.result(timeout=timeout_seconds)
     except TimeoutError:
         future.cancel()
-        executor.shutdown(wait=False, cancel_futures=True)
         raise TimeoutError(f"工具调用超时：超过 {timeout_seconds} 秒")
-    finally:
-        if future.done():
-            executor.shutdown(wait=True)
 
 
 def _max_retries_for_tool(tool: str) -> int:

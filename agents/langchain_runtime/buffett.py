@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from typing import Iterator
 
 from .agent_runner import run_agent_text, stream_agent_events
@@ -88,28 +89,36 @@ def evaluate_buffett_stream(stock_code: str, stock_name: str = "") -> Iterator[d
 
 
 def _collect_stock_data(stock_code: str) -> str:
-    parts = []
     try:
         from app.services import market_service, news_service
-
-        for title, getter in (
-            ("行情数据", lambda: market_service.get_stock_quote(stock_code)),
-            ("财务数据", lambda: market_service.get_stock_financial(stock_code)),
-            ("公司概况", lambda: market_service.get_stock_profile(stock_code)),
-            ("舆情数据", lambda: news_service.analyze_sentiment(stock_code)),
-        ):
-            try:
-                value = getter()
-                parts.append(f"## {title}\n{str(value)[:4000]}")
-            except Exception as exc:
-                parts.append(f"## {title}\n获取失败: {exc}")
     except Exception as exc:
-        parts.append(f"## 数据收集错误\n{exc}")
+        return f"## 数据收集错误\n{exc}"
+
+    getters = (
+        ("行情数据", lambda: market_service.get_stock_quote(stock_code)),
+        ("财务数据", lambda: market_service.get_stock_financial(stock_code)),
+        ("公司概况", lambda: market_service.get_stock_profile(stock_code)),
+        ("舆情数据", lambda: news_service.analyze_sentiment(stock_code)),
+    )
+
+    def run(getter) -> str:
+        try:
+            return str(getter())[:4000]
+        except Exception as exc:
+            return f"获取失败: {exc}"
+
+    # 四个数据源互相独立，并发拉取可把首等待时间压到最慢一路
+    with ThreadPoolExecutor(max_workers=len(getters)) as pool:
+        values = list(pool.map(run, [getter for _title, getter in getters]))
+    parts = [
+        f"## {title}\n{value}"
+        for (title, _getter), value in zip(getters, values)
+    ]
     return "\n\n".join(parts) if parts else "暂无可用数据"
 
 
 def _max_reflections_from_env() -> int:
     try:
-        return max(0, int((os.getenv("BUFFETT_MAX_REFLECTIONS") or "0").strip()))
+        return min(5, max(0, int((os.getenv("BUFFETT_MAX_REFLECTIONS") or "0").strip())))
     except ValueError:
         return 0

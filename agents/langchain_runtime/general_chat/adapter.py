@@ -59,7 +59,7 @@ class GeneralChatAdapter:
 
     def build_context(self, request: UserRequest) -> dict:
         return {
-            "history": compact_history(self.history, max_messages=6, max_chars=3000),
+            "history": compact_history(self.history, profile="standard"),
             "user_preferences": "",
             "session_insights": "",
             "stock_context": {},
@@ -161,7 +161,7 @@ class GeneralChatAdapter:
     def synthesize(self, state: AgentState) -> Iterator[str]:
         settings = resolve_llm_settings(temperature=0.3, max_tokens=60000)
         messages = [{"role": "system", "content": FINAL_ANSWER_PROMPT}]
-        messages.extend(compact_history(self.history, max_messages=6, max_chars=3000))
+        messages.extend(compact_history(self.history, profile="standard"))
         messages.append({"role": "system", "content": state.evidence.context_text})
         messages.append({"role": "user", "content": self._message(state)})
         model = create_chat_model(

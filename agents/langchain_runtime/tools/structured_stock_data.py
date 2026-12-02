@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -127,23 +128,33 @@ def _structured_market_overview_text(target: str, market_service: Any) -> str:
     ]
     return _format_sections("结构化市场数据", [f"目标: {name}"], sections)
 
-
 def _format_sections(
     heading: str,
     metadata: list[str],
     sections: list[tuple[str, str, Any]],
 ) -> str:
     lines = [f"## {heading}", *metadata, "数据来源: akshare（仅 MX_APIKEY 已配置并回退时为妙想）"]
-    for title, data_type, loader in sections:
+    # 各 section 的 loader 走市场服务缓存，并发执行可省掉串行等待
+    if len(sections) <= 1:
+        loaded = [_run_section(section) for section in sections]
+    else:
+        with ThreadPoolExecutor(max_workers=min(len(sections), 6)) as pool:
+            loaded = list(pool.map(_run_section, sections))
+
+    for (title, _data_type, _loader), section_lines in zip(sections, loaded):
         lines.append("")
         lines.append(f"### {title}")
-        try:
-            result = loader()
-        except Exception as exc:
-            lines.append(f"未获取 {title}: {exc}")
-            continue
-        lines.extend(_format_service_result(result, data_type, title))
+        lines.extend(section_lines)
     return "\n".join(lines)
+
+
+def _run_section(section: tuple[str, str, Any]) -> list[str]:
+    title, data_type, loader = section
+    try:
+        result = loader()
+    except Exception as exc:
+        return [f"未获取 {title}: {exc}"]
+    return _format_service_result(result, data_type, title)
 
 
 def _get_market_service():

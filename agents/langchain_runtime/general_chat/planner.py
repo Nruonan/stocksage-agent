@@ -55,7 +55,7 @@ def plan_general_chat(
         settings = resolve_llm_settings(temperature=0, max_tokens=700)
         model = create_chat_model(streaming=False, settings=settings)
         messages: list[dict[str, str]] = [{"role": "system", "content": PLANNER_PROMPT}]
-        messages.extend(compact_history(history or [], max_messages=4, max_chars=2000))
+        messages.extend(compact_history(history or [], profile="planner"))
         messages.append(
             {
                 "role": "user",

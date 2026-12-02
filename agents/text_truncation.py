@@ -58,3 +58,23 @@ def truncate_at_natural_boundary(text: str, max_chars: int, suffix: str = "…")
         return raw[:sp].rstrip() + suf
 
     return raw[:limit].rstrip() + suf
+
+def estimate_tokens(text: str) -> int:
+    """粗估 token 数：中日韩字符按 1 字 1 token，其余字符按 4 字符 1 token。
+
+    上下文预算判定与落库 token 统计共用这一份算法，避免两处各写一遍导致口径不一致。
+    """
+    if not text:
+        return 0
+    cjk = sum(1 for ch in text if _is_cjk(ch))
+    other = len(text) - cjk
+    return max(1, cjk + (other + 3) // 4)
+
+
+def _is_cjk(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0x4E00 <= code <= 0x9FFF
+        or 0x3000 <= code <= 0x303F
+        or 0xFF00 <= code <= 0xFFEF
+    )
