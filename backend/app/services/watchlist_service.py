@@ -22,7 +22,7 @@ from sqlalchemy import and_, delete, select
 
 from app.models.database import async_session_factory
 from app.models.watchlist import WatchlistItem
-from app.services import akshare_service, akshare_market_service
+from app.services import akshare_service, akshare_market_service, market_name_index
 from app.services.market_code import parse_market_code
 
 
@@ -65,9 +65,9 @@ def _fetch_quote_map(items: list[tuple[str, str]]) -> dict[str, dict]:
 
 
 def _name_from_spot(market: str, code: str) -> str:
-    """取股票名称：cn 查全市场快照，hk/us 的行情接口不带名称，返回空由前端兜底。"""
+    """取股票名称：cn 查全市场快照，hk/us 查离线名称索引（不发起远端请求）。"""
     if market != "cn":
-        return ""
+        return market_name_index.name_of(market, code)
     try:
         rows = akshare_service.stock_spot_all()
     except akshare_service.AkshareError:

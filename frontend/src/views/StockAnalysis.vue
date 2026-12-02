@@ -4,7 +4,7 @@
     <div v-if="!stockCode" class="search-section">
       <h2>股票分析</h2>
       <el-text type="info" style="display:block; margin-bottom:20px;">
-        支持 A股（600519）、港股（00700）、美股（AAPL），确认标的后再进入分析
+        支持 A股（600519 / 贵州茅台）、港股（00700）、美股（AAPL）；A股支持名称搜索，确认标的后再进入分析
       </el-text>
       <div class="search-row">
         <el-select v-model="marketChoice" class="market-select" size="large">
@@ -15,16 +15,30 @@
         </el-select>
         <el-input
           v-model="searchInput"
-          placeholder="A股 600519 / 港股 00700 / 美股 AAPL"
+          placeholder="代码或名称：600519 / 贵州茅台 / 00700 / AAPL"
           class="search-input"
           size="large"
           clearable
           @keyup.enter="handleSearch"
         >
           <template #append>
-            <el-button type="primary" @click="handleSearch">查询</el-button>
+            <el-button type="primary" :loading="searchLoading" @click="handleSearch">查询</el-button>
           </template>
         </el-input>
+      </div>
+
+      <!-- 名称搜索联想：A股支持名称，港股/美股只支持代码 -->
+      <div v-if="searchResults.length" class="search-results">
+        <div
+          v-for="item in searchResults"
+          :key="item.storage_code"
+          class="search-result"
+          @click="pickSearchResult(item)"
+        >
+          <el-tag size="small" type="info">{{ marketLabelOf(item.market) }}</el-tag>
+          <span class="result-code">{{ item.code }}</span>
+          <span class="result-name">{{ item.name || '—' }}</span>
+        </div>
       </div>
 
       <!-- 跳转前确认：避免输入即跳页，先展示解析结果 -->
@@ -463,6 +477,9 @@ const searchInput = ref('')
 const marketChoice = ref('auto')
 /** 待确认标的：确认后才跳转分析页 */
 const pendingStock = ref(null)
+/** 名称搜索联想列表 */
+const searchResults = ref([])
+const searchLoading = ref(false)
 const stockCode = ref('')
 const stockName = ref('')
 /** 仅行情与图表区域 loading（与财务/舆情异步） */
@@ -1764,6 +1781,11 @@ function goToStock(code) {
 
 const MARKET_LABELS = { cn: 'A股', hk: '港股', us: '美股' }
 
+function marketLabelOf(market) {
+  return MARKET_LABELS[market] || market
+}
+
+
 /**
  * 把用户输入解析成内部代码（cn 裸码 / hk+数字 / us+ticker）。
  * marketChoice 显式指定市场时按其规则拼接，否则自动识别。
@@ -1797,20 +1819,55 @@ function resolveStockInput(input, market) {
   return null
 }
 
-/** 解析输入并进入「待确认」状态，用户确认后才跳转 */
-function handleSearch() {
-  const resolved = resolveStockInput(searchInput.value, marketChoice.value)
-  if (!resolved) {
-    ElMessage.warning('请输入有效代码：A股6位 / 港股5位 / 美股字母代码')
+/** 把解析结果放入「待确认」状态 */
+function setPending(code, market, name) {
+  pendingStock.value = {
+    code,
+    market,
+    marketLabel: MARKET_LABELS[market] || market,
+    displayCode: code.replace(/^(hk|us)/i, ''),
+    name: name || hotStocks.find((s) => s.code === code)?.name || '',
+  }
+}
+
+/** 搜索：能直接解析成代码就确认；否则按名称/代码走服务端搜索给联想列表 */
+async function handleSearch() {
+  const raw = String(searchInput.value || '').trim()
+  if (!raw) {
+    ElMessage.warning('请输入股票代码或名称')
     return
   }
-  const hit = hotStocks.find((s) => s.code === resolved.code)
-  pendingStock.value = {
-    ...resolved,
-    marketLabel: MARKET_LABELS[resolved.market] || resolved.market,
-    displayCode: resolved.code.replace(/^(hk|us)/i, ''),
-    name: hit?.name || '',
+
+  const resolved = resolveStockInput(raw, marketChoice.value)
+  if (resolved) {
+    searchResults.value = []
+    setPending(resolved.code, resolved.market)
+    return
   }
+
+  searchLoading.value = true
+  try {
+    const res = await api.get('/market/search', {
+      params: { q: raw, market: marketChoice.value },
+    })
+    const data = unwrapData(res) || {}
+    searchResults.value = data.items || []
+    if (!searchResults.value.length) {
+      ElMessage.warning(`未找到「${raw}」，可先直接输入代码；港股/美股名称搜索依赖索引预热`)
+    } else if (searchResults.value.length === 1) {
+      pickSearchResult(searchResults.value[0])
+    }
+  } catch (e) {
+    ElMessage.error('搜索失败：' + (e.message || '未知错误'))
+  } finally {
+    searchLoading.value = false
+  }
+}
+
+function pickSearchResult(item) {
+  searchResults.value = []
+  searchInput.value = item.code
+  setPending(item.storage_code, item.market, item.name)
 }
 
 function cancelSearch() {
@@ -1923,6 +1980,38 @@ onActivated(loadFromRoute)
   display: flex;
   gap: 8px;
   flex: none;
+}
+/* 名称搜索联想列表 */
+.search-results {
+  max-width: 640px;
+  margin: 0 auto 20px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.search-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--line);
+}
+.search-result:last-child {
+  border-bottom: none;
+}
+.search-result:hover {
+  background: var(--surface-2, #f6f8fb);
+}
+.result-code {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 13px;
+  color: var(--text-main);
+}
+.result-name {
+  font-size: 13px;
+  color: var(--text-sub);
 }
 .stock-examples {
   display: flex;

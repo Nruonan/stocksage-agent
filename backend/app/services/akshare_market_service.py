@@ -19,7 +19,7 @@ import re
 from datetime import date
 from typing import Any, Optional
 
-from app.services import akshare_service as _a
+from app.services import akshare_service as _a, market_name_index
 
 logger = logging.getLogger(__name__)
 AkshareError = _a.AkshareError
@@ -184,7 +184,7 @@ def quote_row(market: str, symbol: str) -> dict:
 
     row = {
         "代码": target,
-        "名称": "",
+        "名称": market_name_index.name_of(market, target),
         "最新价": close,
         "昨收": prev_close,
         "今开": _num(last.get("开盘")),

@@ -31,7 +31,7 @@ from app.services.quality_service import attach_financial_quality
 from app.utils.mx_fixture import try_load_raw_fixture
 from app.utils.mx_quota import MX_QUOTA_HINT, is_mx_quota_exhausted, quota_exhausted_no_cache_message
 from app.utils.units import humanize_amount_row
-from app.services import akshare_service, akshare_market_service, indicator_service
+from app.services import akshare_service, akshare_market_service, indicator_service, market_name_index
 from app.services.market_code import parse_market_code
 
 # 仪表盘指数卡片：从 mx tables 中解析列名（妙想返回的表头差异较大）
@@ -1075,17 +1075,29 @@ def search_stocks(keyword: str, market: str = "auto", limit: int = 10) -> dict:
     exact: list[dict] = []
     fuzzy: list[dict] = []
 
-    # 1) 显式港股 / 美股代码（带前缀、字母 ticker、1~5 位数字）
+    # 1) 港股 / 美股：代码直配 + 本地名称索引（离线预热，此处不打远端）
     try:
         mc = parse_market_code(text)
     except ValueError:
         mc = None
     if mc is not None and mc.market == "hk" and allow_hk:
-        exact.append(_search_candidate("hk", mc.symbol, ""))
+        exact.append(_search_candidate("hk", mc.symbol, market_name_index.name_of("hk", mc.symbol)))
     elif mc is not None and mc.market == "us" and allow_us:
-        exact.append(_search_candidate("us", mc.symbol, ""))
+        exact.append(_search_candidate("us", mc.symbol, market_name_index.name_of("us", mc.symbol)))
     elif text.isdigit() and len(text) <= 5 and allow_hk:
-        exact.append(_search_candidate("hk", text.zfill(5), ""))
+        hk_code = text.zfill(5)
+        exact.append(_search_candidate("hk", hk_code, market_name_index.name_of("hk", hk_code)))
+
+    seen = {item["storage_code"] for item in exact}
+    for name_market in ("hk", "us"):
+        if (name_market == "hk" and not allow_hk) or (name_market == "us" and not allow_us):
+            continue
+        for hit in market_name_index.search(name_market, text, safe_limit):
+            candidate = _search_candidate(name_market, hit["code"], hit["name"])
+            if candidate["storage_code"] in seen:
+                continue
+            seen.add(candidate["storage_code"])
+            fuzzy.append(candidate)
 
     # 2) A 股代码 / 名称
     if allow_cn:

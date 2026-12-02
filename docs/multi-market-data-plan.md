@@ -54,10 +54,22 @@
 
 - 单标的行情（新浪日线推导）：美股冷启 4.5s、港股 0.8s，命中缓存 0ms；对比全市场快照 40s+。
 - `stock_hk_financial_indicator_em("00700")`、`stock_financial_us_analysis_indicator_em("AAPL")` 正常返回。
-- `stock_individual_spot_xq` 需要雪球 token，不可用；`stock_us_name_sina` 抓取过慢（>180s），故港股 / 美股名称留空，由前端热门股字典兜底。
+- `stock_individual_spot_xq` 需要雪球 token，`stock_us_name_sina` 抓取过慢（>180s），均不可用；港股 / 美股名称改由**离线名称索引**提供（见 2.4）。
 - 东财 push2 行情类接口当前 IP 易触发 `Push2RateLimitError`，故美股日 K 直接用新浪，不再依赖东财内部码映射。
 
-### 2.4 新服务文件隔离
+### 2.4 港股 / 美股名称索引（离线预热）
+
+名称唯一来源是东财全市场快照（`stock_hk_spot_em` / `stock_us_spot_em`），单次数十秒且极易限流，
+因此 `market_name_index.py` 做成**离线索引**：
+
+- 后台预热一次 → 落盘 `data/cache/market_names_{hk,us}.json`，默认 24h 有效；
+- 请求路径（搜索、行情补名称、自选股列表）只读内存 / 磁盘，**不发起远端调用**；
+- 抓取失败保留旧索引，并按 10 分钟退避重试，避免反复撞 `Push2RateLimitError`；
+- 启动时在 `dashboard_warmup` 里串行预热（先港股后美股），不同时打 push2。
+
+字段说明：港股快照的 `代码` 是 5 位纯码；美股快照的 `代码` 是 `105.AAPL` 形式，索引统一剥成纯 ticker。
+
+### 2.5 新服务文件隔离
 
 **不改 `akshare_service.py` 里的任何 A 股函数**。新增 `akshare_market_service.py` 复用其模块级基础设施（`_call` / `_records` / `_cache_get` / `_cache_set` / `_pick` / `_Throttle` / 熔断），把港股 / 美股接口的字段统一映射成现有前端认识的中文列名。
 
@@ -171,10 +183,14 @@ else:
 - `resolveStockInput(input, market)` 解析规则：
   - 指定市场时按其规则拼接（港股补 `hk` 前缀、美股大写加 `us` 前缀、A股取 6 位数字）；
   - auto 模式：`hk` + 数字 → 港股；`us` + ticker → 美股；6 位数字 → A股；纯字母 → 美股；1~5 位数字 → 港股并左补 0。
+- 名称搜索：`GET /api/v1/market/search?q=茅台&market=auto`（`market_service.search_stocks`）
+  - A 股支持代码与名称，名称源优先用**已预热的全市场快照**（含代码/名称），快照不可用才回退 24h 代码表（冷启动翻 18 页约 30s）；
+  - 港股 / 美股名称搜索走离线名称索引（见 2.4）：索引命中即按名称返回，未预热时退化为只按代码命中；
+  - 输入既不是代码也搜不到时，前端提示未找到，并说明名称搜索依赖索引预热、可先直接输入代码。
 - 路由 `/analysis/:code` 不变，code 直接传 `hk00700` / `usAAPL`。
 - 热门股票列表补入腾讯控股（`hk00700`）与苹果（`usAAPL`），并在 `pickStockNameFromDict` 里做名称兜底。
 
-### 5.2 自选股 / 模拟交易（P1，可选）
+### 5.2 自选股 / 模拟交易
 
 - `watchlist_service._resolve_stock` 用 `parse_market_code` 解析并落 `market`；
   `_fetch_quote_map` / `_quote_map` 改为**按标的**逐个取行情（cn 走 A 股快照，hk/us 走单标的推导），不再拉全市场快照。
