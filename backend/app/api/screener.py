@@ -5,6 +5,7 @@
 """
 
 import asyncio
+from typing import Optional
 
 from fastapi import APIRouter, Query
 from app.services import screener_service
@@ -29,10 +30,19 @@ async def get_screener_conditions():
 @router.post("/search")
 async def screen_stocks(
     query: str = Query(..., description="自然语言选股条件"),
+    page: int = Query(1, ge=1, description="页码，从 1 开始"),
+    page_size: int = Query(
+        screener_service.DEFAULT_PAGE_SIZE,
+        ge=1,
+        le=screener_service.MAX_PAGE_SIZE,
+        description="每页条数",
+    ),
+    sort_by: Optional[str] = Query(None, description="排序字段，取结果列 key（如 涨跌幅/成交额）"),
+    sort_order: str = Query("desc", pattern="^(asc|desc)$", description="排序方向：asc / desc"),
 ):
     """条件选股
 
-    根据自然语言描述的选股条件，筛选符合条件的股票。
+    根据自然语言描述的选股条件，筛选符合条件的股票，结果按页返回。
 
     - **query**: 自然语言选股条件，如：
       - "市盈率小于20且ROE大于15%的A股"
@@ -43,5 +53,12 @@ async def screen_stocks(
     if not query or not query.strip():
         return error_response(code=400, message="请输入选股条件")
 
-    result = await asyncio.to_thread(screener_service.screen_stocks, query.strip())
+    result = await asyncio.to_thread(
+        screener_service.screen_stocks,
+        query.strip(),
+        page,
+        page_size,
+        sort_by,
+        sort_order,
+    )
     return mx_result_to_http(result)

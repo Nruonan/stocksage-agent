@@ -11,6 +11,7 @@ akShare 快照只含行情与估值字段（价格/涨跌幅/成交额/换手率
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import re
 import sys
@@ -31,8 +32,32 @@ from app.services.mx_timed_cache import get_mx_timed_cache, mx_cache_ttl_seconds
 from app.utils.mx_fixture import try_load_raw_fixture
 from app.utils.mx_quota import MX_QUOTA_HINT, is_mx_quota_exhausted, quota_exhausted_no_cache_message
 
-# 最多返回的股票数（避免把 5000+ 行全推给前端）
-_MAX_RESULTS = 50
+logger = logging.getLogger(__name__)
+
+# 结果展示字段：(规范键, 表头, 原始列名前缀候选, 转换方式, 小数位)
+# 原始列名在各数据源下带不同后缀（如「最新价(元) 2026.12.02」），只能前缀匹配；
+# kind: text 原样文本 / num 数值 / yi 数值换算成亿。
+_DISPLAY_FIELDS = (
+    ("代码", "代码", ("代码", "品种代码"), "text", 0),
+    ("名称", "名称", ("名称", "品种名称"), "text", 0),
+    ("最新价", "最新价(元)", ("最新价",), "num", 2),
+    ("涨跌幅", "涨跌幅(%)", ("涨跌幅",), "num", 2),
+    ("涨跌额", "涨跌额(元)", ("涨跌额",), "num", 2),
+    ("成交额", "成交额(亿)", ("成交额",), "yi", 2),
+    ("换手率", "换手率(%)", ("换手率",), "num", 2),
+    ("量比", "量比", ("量比",), "num", 2),
+    ("市盈率", "市盈率(动)", ("市盈率",), "num", 2),
+    ("市净率", "市净率", ("市净率",), "num", 2),
+    ("振幅", "振幅(%)", ("振幅",), "num", 2),
+    ("ROE", "ROE(%)", ("净资产收益率",), "num", 2),
+    ("总市值", "总市值(亿)", ("总市值",), "yi", 2),
+    ("流通市值", "流通市值(亿)", ("流通市值",), "yi", 2),
+    ("60日涨跌幅", "60日涨跌幅(%)", ("60日涨跌幅",), "num", 2),
+)
+
+# 分页约束
+DEFAULT_PAGE_SIZE = 20
+MAX_PAGE_SIZE = 100
 
 # (关键词候选, 快照列名, 数值倍率说明)
 _CONDITION_SPECS = (
@@ -114,6 +139,135 @@ def _compare(value: float, op: str, threshold: float) -> bool:
     if op == ">=":
         return value >= threshold
     return value <= threshold
+
+def _parse_quantity(value: Any) -> Optional[float]:
+    """解析「4.27亿」「673.35万」「115.44|2026三季报」等原始值，统一成基本单位数值。"""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return _num(value)
+    text = str(value).split("|")[0].replace(",", "").strip()
+    scale = 1.0
+    for suffix in ("亿", "万", "千"):
+        if text.endswith(suffix):
+            scale = {"亿": 1e8, "万": 1e4, "千": 1e3}[suffix]
+            text = text[: -len(suffix)].strip()
+            break
+    text = text.replace("%", "").strip()
+    if not text or text in ("--", "-"):
+        return None
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return number * scale if math.isfinite(number) else None
+
+
+def _convert_value(value: Any, kind: str, digits: int) -> Optional[Any]:
+    if value is None:
+        return None
+    if kind == "text":
+        text = str(value).strip()
+        return text or None
+    number = _parse_quantity(value)
+    if number is None:
+        return None
+    if kind == "yi":
+        number /= 1e8
+    return round(number, digits)
+
+
+def _field_map(raw_keys: tuple) -> dict[str, str]:
+    """原始列名 -> 规范键（同一批数据列名一致，按列名元组建一次映射即可）。"""
+    mapping: dict[str, str] = {}
+    used: set[str] = set()
+    for raw_key in raw_keys:
+        for key, _label, prefixes, _kind, _digits in _DISPLAY_FIELDS:
+            if key in used or not raw_key.startswith(prefixes):
+                continue
+            mapping[raw_key] = key
+            used.add(key)
+            break
+    return mapping
+
+
+def _normalize_rows(rows: list[dict]) -> list[dict]:
+    """把各数据源的原始行转成统一的展示字段（键名、单位、精度一致）。"""
+    kinds = {key: (kind, digits) for key, _label, _prefixes, kind, digits in _DISPLAY_FIELDS}
+    maps: dict[tuple, dict[str, str]] = {}
+    normalized: list[dict] = []
+    for row in rows:
+        signature = tuple(row.keys())
+        mapper = maps.get(signature)
+        if mapper is None:
+            mapper = maps[signature] = _field_map(signature)
+        item: dict = {}
+        for raw_key, key in mapper.items():
+            kind, digits = kinds[key]
+            value = _convert_value(row.get(raw_key), kind, digits)
+            if value is not None:
+                item[key] = value
+        normalized.append(item)
+    return normalized
+
+
+def _columns_for(rows: list[dict]) -> list[dict]:
+    """按实际出现的字段生成列元信息，供前端渲染表头与数值格式。"""
+    present = {key for row in rows for key in row}
+    return [
+        {
+            "key": key,
+            "label": label,
+            "align": "left" if kind == "text" else "right",
+            "digits": digits,
+            "sortable": kind != "text",
+        }
+        for key, label, _prefixes, kind, digits in _DISPLAY_FIELDS
+        if key in present
+    ]
+
+
+def _sort_rows(rows: list[dict], key: str, order: str) -> list[dict]:
+    """按数值字段排序；缺失该字段的行始终排在末尾。"""
+    valued = [row for row in rows if isinstance(row.get(key), (int, float))]
+    missing = [row for row in rows if not isinstance(row.get(key), (int, float))]
+    valued.sort(key=lambda row: row[key], reverse=order != "asc")
+    return valued + missing
+
+
+def _paginate(
+    payload: dict,
+    page: int,
+    page_size: int,
+    sort_by: Optional[str],
+    sort_order: str,
+) -> dict:
+    """统一做字段归一、排序与分页，只把当前页数据推给前端。"""
+    rows = _normalize_rows(payload.get("stocks") or [])
+    columns = _columns_for(rows)
+    sortable_keys = {col["key"] for col in columns if col["sortable"]}
+    sort_key = sort_by if sort_by in sortable_keys else "涨跌幅"
+    if sort_key in sortable_keys:
+        rows = _sort_rows(rows, sort_key, sort_order)
+
+    total = len(rows)
+    total_pages = max(1, math.ceil(total / page_size))
+    page = min(max(page, 1), total_pages)
+    start = (page - 1) * page_size
+
+    result = {key: value for key, value in payload.items() if key != "stocks"}
+    result.update(
+        {
+            "stocks": rows[start : start + page_size],
+            "columns": columns,
+            "total_count": total,
+            "page": page,
+            "page_size": page_size,
+            "sort_by": sort_key if sort_key in sortable_keys else None,
+            "sort_order": sort_order if sort_key in sortable_keys else None,
+        }
+    )
+    return result
 
 
 def _parse_universe(query: str) -> tuple[list, list, list]:
@@ -235,6 +389,25 @@ def _filter_rows(rows: list, column: str, op: str, threshold: float) -> list:
     return hits
 
 
+def _attach_quotes(rows: list) -> list:
+    """指数成分股只带代码/名称，补一份快照行情，避免表格除代码外整体空着。"""
+    if not rows or "最新价" in rows[0]:
+        return rows
+    try:
+        quotes = {
+            str(row.get("代码") or "").strip(): row
+            for row in akshare_service.stock_spot_all()
+        }
+    except akshare_service.AkshareError as exc:
+        logger.warning("成分股行情补全失败，仅展示代码与名称：%s", exc)
+        return rows
+    merged = []
+    for row in rows:
+        code = str(row.get("代码") or row.get("品种代码") or "").strip()
+        merged.append({**(quotes.get(code) or {}), **row})
+    return merged
+
+
 def _screen_with_akshare(query: str) -> dict:
     """本地选股：全市场快照（120s 缓存）+ 条件过滤。"""
     universe_rows, universe_desc, universe_errors = _parse_universe(query)
@@ -250,23 +423,27 @@ def _screen_with_akshare(query: str) -> dict:
             source="akshare:screener",
         )
 
-    rows = universe_rows if universe_rows else akshare_service.stock_spot_all()
+    rows = _attach_quotes(universe_rows) if universe_rows else akshare_service.stock_spot_all()
 
     conditions: list = list(universe_desc)
     for column, op, threshold, describe in filters:
+        # 快照可能降级为腾讯源，缺少成交额/市值等列；此时明确报错，别静默返回 0 只
+        if rows and column not in rows[0]:
+            raise akshare_service.AkshareError(
+                f"当前行情快照缺少「{column}」字段，无法按该条件筛选",
+                kind="not_found",
+                source="akshare:screener",
+            )
         rows = _filter_rows(rows, column, op, threshold)
         conditions.append({"describe": describe, "stock_count": len(rows)})
-
-    rows = sorted(rows, key=lambda r: _num(r.get("涨跌幅")) or 0.0, reverse=True)
-    total = len(rows)
-    stocks = rows[:_MAX_RESULTS]
 
     payload = {
         "success": True,
         "query": query,
-        "total_count": total,
+        "total_count": len(rows),
         "data_source": "akshare:stock_zh_a_spot_em",
-        "stocks": stocks,
+        # 原始行先整批传出，字段归一与分页统一在 _paginate 里做
+        "stocks": rows,
         "conditions": conditions,
         "error": None,
         "_mx_meta": {
@@ -408,11 +585,21 @@ def _screen_with_mx(query: str) -> dict:
     return live
 
 
-def screen_stocks(query: str) -> dict:
-    """执行选股：akShare 本地过滤优先，无法解析时回退妙想自然语言选股。"""
+def screen_stocks(
+    query: str,
+    page: int = 1,
+    page_size: int = DEFAULT_PAGE_SIZE,
+    sort_by: Optional[str] = None,
+    sort_order: str = "desc",
+) -> dict:
+    """执行选股：akShare 本地过滤优先，无法解析时回退妙想自然语言选股。
+
+    结果统一归一字段后按 page/page_size 分页返回，避免把整表推给前端。
+    """
     query = (query or "").strip()
     try:
-        return _screen_with_akshare(query)
+        screened = _screen_with_akshare(query)
+        return _paginate(screened, page, page_size, sort_by, sort_order)
     except akshare_service.AkshareError as exc:
         reason = str(exc)
 
@@ -428,6 +615,8 @@ def screen_stocks(query: str) -> dict:
         }
 
     fallback = _screen_with_mx(query)
+    if fallback.get("success"):
+        fallback = _paginate(fallback, page, page_size, sort_by, sort_order)
     meta = fallback.get("_mx_meta") if isinstance(fallback, dict) else None
     if isinstance(meta, dict):
         meta["fallback_from"] = "akshare"
