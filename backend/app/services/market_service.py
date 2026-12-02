@@ -31,7 +31,8 @@ from app.services.quality_service import attach_financial_quality
 from app.utils.mx_fixture import try_load_raw_fixture
 from app.utils.mx_quota import MX_QUOTA_HINT, is_mx_quota_exhausted, quota_exhausted_no_cache_message
 from app.utils.units import humanize_amount_row
-from app.services import akshare_service, indicator_service
+from app.services import akshare_service, akshare_market_service, indicator_service
+from app.services.market_code import parse_market_code
 
 # 仪表盘指数卡片：从 mx tables 中解析列名（妙想返回的表头差异较大）
 _PRICE_HDR = re.compile(
@@ -199,7 +200,7 @@ def _enrich_index_quote_result(result: dict) -> dict:
     return out
 
 
-def _mx_result_meta(*, from_cache: bool, quota_exhausted: bool, channel: str, source: str = "") -> dict:
+def _mx_result_meta(*, from_cache: bool, quota_exhausted: bool, channel: str, source: str = "", stale_seconds: Optional[float] = None) -> dict:
     ttl = int(mx_cache_ttl_seconds())
     m = {
         "from_cache": from_cache,
@@ -209,6 +210,8 @@ def _mx_result_meta(*, from_cache: bool, quota_exhausted: bool, channel: str, so
         "source": source or channel,
         "fetched_at": akshare_service.now_text(),
     }
+    if stale_seconds is not None:
+        m["stale_seconds"] = round(float(stale_seconds), 1)
     if quota_exhausted:
         m["hint"] = MX_QUOTA_HINT
     return m
@@ -328,10 +331,8 @@ _HOLDER_ALIASES = (
     ("增减", ("增减",)),
     ("变动比率", ("变动比率",)),
 )
-
-
-def _ak_payload(query: str, dataset: str, fieldnames: list, rows: list, sheet_name: str) -> dict:
-    """组装 akshare 结果（只保留有值的列，避免前端出现整列为空的卡片）"""
+def _ak_payload(query: str, dataset: str, fieldnames: list, rows: list, sheet_name: str, meta: Optional[dict] = None) -> dict:
+    """组装 akshare 结果（只保留有值的列，避免前端出现整列为空的卡片）。"""
     present = [f for f in fieldnames if any(f in row for row in rows)]
     payload = {
         "success": True,
@@ -341,12 +342,18 @@ def _ak_payload(query: str, dataset: str, fieldnames: list, rows: list, sheet_na
         "total_rows": len(rows),
         "error": None,
     }
-    payload["_mx_meta"] = _mx_result_meta(
+    m = _mx_result_meta(
         from_cache=False,
         quota_exhausted=False,
         channel=dataset,
         source=dataset,
     )
+    if isinstance(meta, dict):
+        m["from_cache"] = bool(meta.get("from_cache", False))
+        m["source"] = str(meta.get("source") or m["source"])
+        if meta.get("stale_seconds") is not None:
+            m["stale_seconds"] = round(float(meta["stale_seconds"]), 1)
+    payload["_mx_meta"] = m
     return payload
 
 
@@ -396,31 +403,76 @@ def _normalize_row(row: dict, aliases: tuple) -> dict:
     return out
 
 
+def _hist_rows_for(mc, start: str, end: str, adjust: str) -> list[dict]:
+    """按市场取历史日 K（cn 走 A 股链路，hk/us 走独立链路）。"""
+    if mc.market == "hk":
+        return akshare_market_service.hk_hist(mc.symbol, start, end, adjust)
+    if mc.market == "us":
+        return akshare_market_service.us_hist(mc.symbol, start, end, adjust)
+    return akshare_service.stock_hist(mc.symbol, start, end, adjust)
+
+
 def _load_quote(code: str) -> dict:
-    row = akshare_service.stock_quote_row(code)
+    mc = parse_market_code(code)
+    if mc.market == "hk":
+        row = akshare_market_service.hk_quote_row(mc.symbol)
+        meta = None
+        source = "stock_hk_spot_em"
+    elif mc.market == "us":
+        row = akshare_market_service.us_quote_row(mc.symbol)
+        meta = None
+        source = "stock_us_spot_em"
+    else:
+        rows, meta = akshare_service.stock_spot_all_with_meta()
+        row = next(
+            (r for r in rows if str(r.get("代码") or "").strip().upper() == mc.symbol.upper()),
+            None,
+        )
+        source = "stock_zh_a_spot_em"
+        if row is None:
+            raise akshare_service.AkshareError(
+                f"未找到股票代码 {mc.symbol} 的实时行情",
+                kind="not_found",
+                source=source,
+            )
     if not any(f in row for f in ("最新价", "涨跌幅")):
         raise akshare_service.AkshareError(
             f"{code} 行情缺少最新价/涨跌幅字段",
             kind="parse",
-            source="stock_zh_a_spot_em",
+            source=source,
         )
     return _ak_payload(
-        f"{code} 实时行情（akshare: stock_zh_a_spot_em）",
-        "akshare:spot",
+        f"{code} 实时行情（akshare: {source}）",
+        f"akshare:spot:{mc.market}" if mc.market != "cn" else "akshare:spot",
         list(_QUOTE_FIELDS),
         [row],
         "个股行情",
+        meta=meta,
     )
 
 
 def _load_index(name: str) -> dict:
-    row = akshare_service.index_row(name)
+    label = (name or "").strip()
+    mapping, meta = akshare_service.index_spot_map_with_meta()
+    row = mapping.get(label)
+    if row is None:
+        for full_name, candidate in mapping.items():
+            if label in full_name or full_name in label:
+                row = candidate
+                break
+    if row is None:
+        raise akshare_service.AkshareError(
+            f"未找到指数 {label} 的实时行情",
+            kind="not_found",
+            source="index_zh_spot_em",
+        )
     payload = _ak_payload(
         f"{name} 指数行情（akshare: index_zh_spot_em）",
         "akshare:index",
         list(_INDEX_FIELDS),
         [row],
         "指数行情",
+        meta=meta,
     )
     price = row.get("最新价")
     if price is not None:
@@ -432,13 +484,22 @@ def _load_index(name: str) -> dict:
 
 
 def _load_financial(code: str) -> dict:
-    data = akshare_service.stock_financial_latest(code)
+    mc = parse_market_code(code)
+    if mc.market == "hk":
+        data = akshare_market_service.hk_financial(mc.symbol)
+        source = "stock_hk_financial_indicator_em"
+    elif mc.market == "us":
+        data = akshare_market_service.us_financial(mc.symbol)
+        source = "stock_financial_us_analysis_indicator_em"
+    else:
+        data = akshare_service.stock_financial_latest(mc.symbol)
+        source = "stock_financial_abstract"
     period = data["period"]
     metrics = data["metrics"]
-    label = f"{period[:4]}-{period[4:6]}-{period[6:8]}"
+    label = f"{period[:4]}-{period[4:6]}-{period[6:8]}" if len(period) >= 8 else (period or "最新")
     row = {"报告期": label, **metrics}
     return _ak_payload(
-        f"{code} 财务指标（akshare: stock_financial_abstract 报告期 {label}）",
+        f"{code} 财务指标（akshare: {source} 报告期 {label}）",
         "akshare:financial",
         ["报告期", *metrics.keys()],
         [row],
@@ -613,7 +674,7 @@ def get_stock_quote(code: str) -> dict:
     from app.services.stock_file_cache import get_stock_file_cache
     fc = get_stock_file_cache()
 
-    cached = fc.get(code, "quote")
+    cached = fc.get(code, "quote", same_day_only=True)
     if cached and cached.get("data"):
         cached_data = cached["data"]
         if cached_data.get("success"):
@@ -729,9 +790,10 @@ def get_stock_history(code: str, days: int = _MAX_HISTORY_DAYS, adjust: str = ""
     end = date.today()
     # 日历日冗余 3 倍，保证覆盖 hold 个交易日（含周末与节假日）
     start = end - timedelta(days=hold * 3)
+    mc = parse_market_code(code)
     try:
-        rows = akshare_service.stock_hist(
-            code, start.strftime("%Y%m%d"), end.strftime("%Y%m%d"), adjust
+        rows = _hist_rows_for(
+            mc, start.strftime("%Y%m%d"), end.strftime("%Y%m%d"), adjust
         )
     except akshare_service.AkshareError as exc:
         return _ak_error(f"{code} 历史行情", str(exc))
@@ -771,7 +833,7 @@ def get_fund_nav(code: str) -> dict:
 def get_market_breadth() -> dict:
     """全市场涨跌分布与总成交额"""
     try:
-        stats = akshare_service.market_breadth()
+        stats, meta = akshare_service.market_breadth_with_meta()
     except akshare_service.AkshareError as exc:
         return _ak_error("A股涨跌分布", str(exc))
 
@@ -788,6 +850,7 @@ def get_market_breadth() -> dict:
         list(row.keys()),
         [row],
         "涨跌分布",
+        meta=meta,
     )
     return _finalize(payload, data_type="breadth", identifier="A股")
 
@@ -811,8 +874,14 @@ def get_industry_components(name: str) -> dict:
 
 def get_stock_minute(code: str, period: str = "1", days: int = 1) -> dict:
     """个股分钟线（分时/5/15/30/60 分钟）"""
+    mc = parse_market_code(code)
     try:
-        rows = akshare_service.stock_hist_min(code, period=period, days=days)
+        if mc.market == "hk":
+            rows = akshare_market_service.hk_hist_min(mc.symbol, period=period, days=days)
+        elif mc.market == "us":
+            rows = akshare_market_service.us_hist_min(mc.symbol, period=period, days=days)
+        else:
+            rows = akshare_service.stock_hist_min(mc.symbol, period=period, days=days)
     except akshare_service.AkshareError as exc:
         return _ak_error(f"{code} 分钟线", str(exc))
 
@@ -920,9 +989,10 @@ def get_stock_indicators(code: str, days: int = 60) -> dict:
     end = date.today()
     start = end - timedelta(days=warmup_days * 2)
 
+    mc = parse_market_code(target)
     try:
-        rows = akshare_service.stock_hist(
-            target, start.strftime("%Y%m%d"), end.strftime("%Y%m%d"), "qfq"
+        rows = _hist_rows_for(
+            mc, start.strftime("%Y%m%d"), end.strftime("%Y%m%d"), "qfq"
         )
     except akshare_service.AkshareError as exc:
         return _ak_error(f"{target} 技术指标", str(exc))
@@ -958,3 +1028,85 @@ def get_stock_indicators(code: str, days: int = 60) -> dict:
         source="akshare:indicators",
     )
     return payload
+
+def _search_candidate(market: str, code: str, name: str) -> dict:
+    prefix = "" if market == "cn" else market
+    return {"market": market, "code": code, "storage_code": f"{prefix}{code}", "name": name}
+
+
+def _cn_name_rows() -> list[dict]:
+    """A 股代码/名称列表。
+
+    优先用已预热的全市场快照（含代码与名称、有磁盘快照兜底），
+    快照不可用时才回退 24h 缓存的代码表（冷启动要翻 18 页，约 30s）。
+    """
+    try:
+        rows = akshare_service.stock_spot_all()
+        out = [
+            {"code": str(r.get("代码") or "").strip(), "name": str(r.get("名称") or "").strip()}
+            for r in rows
+        ]
+        out = [r for r in out if r["code"]]
+        if out:
+            return out
+    except akshare_service.AkshareError:
+        pass
+    return akshare_service.stock_code_list()
+
+
+def search_stocks(keyword: str, market: str = "auto", limit: int = 10) -> dict:
+    """按代码或名称搜索标的。
+
+    A 股支持代码与名称（名称源优先用已预热的全市场快照，回退 24h 代码表）；
+    港股 / 美股没有廉价的名称来源（东财全市场快照 40s 以上且易限流），只按代码命中。
+    """
+    text = (keyword or "").strip()
+    if not text:
+        return {"success": False, "items": [], "error": "请输入代码或名称"}
+
+    scope = (market or "auto").strip().lower()
+    if scope not in ("auto", "cn", "hk", "us"):
+        scope = "auto"
+    allow_cn = scope in ("auto", "cn")
+    allow_hk = scope in ("auto", "hk")
+    allow_us = scope in ("auto", "us")
+    safe_limit = max(1, min(int(limit or 10), 20))
+
+    exact: list[dict] = []
+    fuzzy: list[dict] = []
+
+    # 1) 显式港股 / 美股代码（带前缀、字母 ticker、1~5 位数字）
+    try:
+        mc = parse_market_code(text)
+    except ValueError:
+        mc = None
+    if mc is not None and mc.market == "hk" and allow_hk:
+        exact.append(_search_candidate("hk", mc.symbol, ""))
+    elif mc is not None and mc.market == "us" and allow_us:
+        exact.append(_search_candidate("us", mc.symbol, ""))
+    elif text.isdigit() and len(text) <= 5 and allow_hk:
+        exact.append(_search_candidate("hk", text.zfill(5), ""))
+
+    # 2) A 股代码 / 名称
+    if allow_cn:
+        try:
+            rows = _cn_name_rows()
+        except akshare_service.AkshareError as exc:
+            if not exact:
+                return {"success": False, "items": [], "error": f"代码表不可用：{exc}"}
+            rows = []
+
+        for row in rows:
+            code = str(row.get("code") or "").strip()
+            name = str(row.get("name") or "").strip()
+            if not code:
+                continue
+            if code == text or name == text:
+                exact.append(_search_candidate("cn", code, name))
+            elif code.startswith(text) or (name and text in name):
+                fuzzy.append(_search_candidate("cn", code, name))
+            if len(exact) + len(fuzzy) >= safe_limit * 4:
+                break
+
+    items = (exact + fuzzy)[:safe_limit]
+    return {"success": True, "items": items, "total": len(items), "error": None}

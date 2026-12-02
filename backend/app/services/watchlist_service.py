@@ -1,7 +1,7 @@
 """自选股服务层 — 本地数据库存储（替代妙想 mx_zixuan 云端自选）。
 
-列表读取时用 akShare 全市场快照补齐现价/涨跌幅/换手率/量比；
-快照不可用时仍返回代码与名称，并把原因写入 error 之外的字段，避免整块失败。
+列表读取时用 akshare 按市场快照补齐现价/涨跌幅/换手率/量比；
+快照不可用时仍返回代码与名称，避免整块失败。
 """
 
 from __future__ import annotations
@@ -18,11 +18,12 @@ for p in [_AGENTS_DIR, str(_PROJECT_ROOT)]:
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
-from sqlalchemy import delete, select
+from sqlalchemy import and_, delete, select
 
 from app.models.database import async_session_factory
 from app.models.watchlist import WatchlistItem
-from app.services import akshare_service
+from app.services import akshare_service, akshare_market_service
+from app.services.market_code import parse_market_code
 
 
 def _normalize_user(user_id: str) -> str:
@@ -33,27 +34,40 @@ def _normalize_user(user_id: str) -> str:
     return uid
 
 
-def _fetch_quote_map(codes: list[str]) -> dict[str, dict]:
-    """从全市场快照里挑出需要的股票（快照本身有 120s 缓存）。"""
-    if not codes:
-        return {}
+def _quote_for(market: str, code: str) -> dict:
+    """单标的行情：cn 走 A 股快照，hk/us 走按标的取数（全量快照太慢）。"""
     try:
-        rows = akshare_service.stock_spot_all()
+        if market == "hk":
+            return akshare_market_service.hk_quote_row(code)
+        if market == "us":
+            return akshare_market_service.us_quote_row(code)
     except akshare_service.AkshareError:
         return {}
-    wanted = {code.upper() for code in codes}
-    return {
-        str(row.get("代码") or "").upper(): row
-        for row in rows
-        if str(row.get("代码") or "").upper() in wanted
-    }
+
+    try:
+        target = (code or "").strip().upper()
+        for row in akshare_service.stock_spot_all():
+            if str(row.get("代码") or "").strip().upper() == target:
+                return row
+    except akshare_service.AkshareError:
+        return {}
+    return {}
 
 
-def _name_from_spot(code: str) -> str:
-    """从全市场快照取股票名称。
+def _fetch_quote_map(items: list[tuple[str, str]]) -> dict[str, dict]:
+    """按标的逐个取行情（hk/us 不支持全市场快照的低成本查询）。"""
+    out: dict[str, dict] = {}
+    for market, code in items:
+        row = _quote_for(market, code)
+        if row:
+            out[(code or "").upper()] = row
+    return out
 
-    快照有 120s 内存缓存 + 落盘快照，比 akshare 代码表快两三个数量级。
-    """
+
+def _name_from_spot(market: str, code: str) -> str:
+    """取股票名称：cn 查全市场快照，hk/us 的行情接口不带名称，返回空由前端兜底。"""
+    if market != "cn":
+        return ""
     try:
         rows = akshare_service.stock_spot_all()
     except akshare_service.AkshareError:
@@ -65,11 +79,11 @@ def _name_from_spot(code: str) -> str:
     return ""
 
 
-def _resolve_stock(stock_input: str) -> tuple[str, str]:
-    """把股票代码或名称解析成 (code, name)。
+def _resolve_stock(stock_input: str) -> tuple[str, str, str]:
+    """把股票代码或名称解析成 (market, code, name)。
 
-    带 6 位代码时只查全市场快照（毫秒级）；名称输入才需要 24h 缓存的代码表，
-    该表首次拉取（akshare stock_info_a_code_name）实测 ~11s，不能放在常用路径上。
+    带市场前缀（hk00700 / usAAPL）或 6 位代码时只查对应市场快照；
+    名称输入才需要 24h 缓存的 A 股代码表（首次拉取实测 ~11s，不能放在常用路径）。
     """
     text = (stock_input or "").strip()
     if not text:
@@ -77,26 +91,28 @@ def _resolve_stock(stock_input: str) -> tuple[str, str]:
             "请输入股票代码或名称", kind="not_found", source="watchlist"
         )
 
-    match = re.search(r"(?<!\d)(\d{6})(?!\d)", text)
-    if match:
-        code = match.group(1)
-        name = _name_from_spot(code)
+    mc = parse_market_code(text)
+    is_explicit_code = mc.market in ("hk", "us") or bool(re.fullmatch(r"\d{6}", text))
+    if is_explicit_code:
+        code = mc.symbol
+        market = mc.market
+        name = _name_from_spot(market, code)
         if name:
-            return code, name
-        # 快照没覆盖（新股/停牌/快照过期）才退回代码表；取不到名字也允许按代码入库，
-        # 列表接口会用快照名称兜底。
-        try:
-            for row in akshare_service.stock_code_list():
-                if str(row.get("code") or "").strip() == code:
-                    return code, str(row.get("name") or "").strip()
-        except akshare_service.AkshareError:
-            pass
-        return code, ""
+            return market, code, name
+        # cn 快照没覆盖（新股/停牌/快照过期）才退回代码表；hk/us 取不到名称也允许按代码入库
+        if market == "cn":
+            try:
+                for row in akshare_service.stock_code_list():
+                    if str(row.get("code") or "").strip() == code:
+                        return "cn", code, str(row.get("name") or "").strip()
+            except akshare_service.AkshareError:
+                pass
+        return market, code, ""
 
     for row in akshare_service.stock_code_list():
         name = str(row.get("name") or "").strip()
         if name and (name == text or (len(text) >= 2 and text in name)):
-            return str(row.get("code") or "").strip(), name
+            return "cn", str(row.get("code") or "").strip(), name
 
     raise akshare_service.AkshareError(
         f"未找到股票：{text}", kind="not_found", source="watchlist"
@@ -117,12 +133,22 @@ async def get_watchlist(user_id: str) -> dict:
                     .order_by(WatchlistItem.sort_order, WatchlistItem.id)
                 )
             ).scalars().all()
-            items = [{"code": r.code, "name": r.name, "note": r.note or ""} for r in rows]
+            items = [
+                {
+                    "code": r.code,
+                    "market": r.market or "cn",
+                    "name": r.name,
+                    "note": r.note or "",
+                }
+                for r in rows
+            ]
     except Exception as exc:
         result["error"] = f"查询自选股失败：{exc}"
         return result
 
-    quotes = await asyncio.to_thread(_fetch_quote_map, [it["code"] for it in items])
+    quotes = await asyncio.to_thread(
+        _fetch_quote_map, [(it["market"], it["code"]) for it in items]
+    )
 
     stocks = []
     for item in items:
@@ -130,6 +156,7 @@ async def get_watchlist(user_id: str) -> dict:
         stocks.append(
             {
                 "code": item["code"],
+                "market": item["market"],
                 "name": item["name"] or str(quote.get("名称") or ""),
                 "price": quote.get("最新价", ""),
                 "change_pct": quote.get("涨跌幅", ""),
@@ -152,7 +179,7 @@ async def add_to_watchlist(stock_input: str, user_id: str) -> dict:
     result = {"success": False, "message": "", "error": None}
 
     try:
-        code, name = await asyncio.to_thread(_resolve_stock, stock_input)
+        market, code, name = await asyncio.to_thread(_resolve_stock, stock_input)
     except akshare_service.AkshareError as exc:
         result["error"] = str(exc)
         return result
@@ -162,7 +189,9 @@ async def add_to_watchlist(stock_input: str, user_id: str) -> dict:
             existing = (
                 await session.execute(
                     select(WatchlistItem).where(
-                        WatchlistItem.user_id == uid, WatchlistItem.code == code
+                        WatchlistItem.user_id == uid,
+                        WatchlistItem.market == market,
+                        WatchlistItem.code == code,
                     )
                 )
             ).scalars().first()
@@ -171,7 +200,7 @@ async def add_to_watchlist(stock_input: str, user_id: str) -> dict:
                 result["message"] = f"{existing.name or code} 已在自选股中"
                 return result
 
-            session.add(WatchlistItem(user_id=uid, code=code, name=name))
+            session.add(WatchlistItem(user_id=uid, market=market, code=code, name=name))
             await session.commit()
     except Exception as exc:
         result["error"] = f"写入自选股失败：{exc}"
@@ -192,11 +221,15 @@ async def delete_from_watchlist(stock_input: str, user_id: str) -> dict:
         result["error"] = "请输入股票代码或名称"
         return result
 
-    match = re.search(r"(?<!\d)(\d{6})(?!\d)", text)
+    mc = parse_market_code(text)
+    is_code = mc.market in ("hk", "us") or bool(re.fullmatch(r"\d{6}", text))
     try:
         async with async_session_factory() as session:
-            if match:
-                condition = WatchlistItem.code == match.group(1)
+            if is_code:
+                condition = and_(
+                    WatchlistItem.market == mc.market,
+                    WatchlistItem.code == mc.symbol,
+                )
             else:
                 condition = WatchlistItem.name == text
             rows = (

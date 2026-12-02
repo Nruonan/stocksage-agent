@@ -9,10 +9,26 @@ import asyncio
 from fastapi import APIRouter, Query
 from app.services import market_service
 from app.utils.mx_http import mx_result_to_http
-from app.utils.response import error_response
+from app.utils.response import error_response, success_response
 
 router = APIRouter(prefix="/market", tags=["行情数据"])
 
+
+@router.get("/search")
+async def search_stock(
+    q: str = Query(..., description="股票代码或名称，如 600519 / 贵州茅台 / AAPL"),
+    market: str = Query(default="auto", description="市场过滤: auto/cn/hk/us"),
+    limit: int = Query(default=10, ge=1, le=20, description="返回条数上限"),
+):
+    """按代码或名称搜索标的
+
+    - A股：支持代码与名称（走 24h 缓存的代码表）
+    - 港股 / 美股：仅支持代码（名称列表需东财全市场快照，代价过高）
+    """
+    result = await asyncio.to_thread(market_service.search_stocks, q, market, limit)
+    if not result["success"]:
+        return error_response(code=400, message=result.get("error", "搜索失败"))
+    return success_response(data=result, message=f"共 {len(result['items'])} 条匹配")
 
 @router.get("/quote/{code}")
 async def get_stock_quote(code: str):

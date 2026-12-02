@@ -516,8 +516,8 @@ async function refreshAll() {
 
 /** 提交买卖委托 */
 async function handlePlaceOrder() {
-  if (!orderForm.stock_code || orderForm.stock_code.length < 6) {
-    ElMessage.warning('请输入有效的6位股票代码')
+  if (!orderForm.stock_code || !orderForm.stock_code.trim()) {
+    ElMessage.warning('请输入股票代码（A股6位 / 港股 hk00700 / 美股 usAAPL）')
     return
   }
   if (orderForm.quantity < 100 || orderForm.quantity % 100 !== 0) {

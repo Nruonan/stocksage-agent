@@ -33,7 +33,8 @@ from app.models.simulation import (
     SimulationPosition,
     SimulationTrade,
 )
-from app.services import akshare_service
+from app.services import akshare_service, akshare_market_service
+from app.services.market_code import parse_market_code
 
 _INITIAL_CASH = 1_000_000.0
 _STATUS_TEXT = {
@@ -70,9 +71,13 @@ def _new_order_id() -> str:
     return f"{datetime.now().strftime('%Y%m%d%H%M%S')}{uuid.uuid4().hex[:6].upper()}"
 
 
-def _fetch_quote(code: str) -> dict:
+def _fetch_quote(market: str, code: str) -> dict:
     """实时行情（失败返回空 dict，由调用方决定是否报错）。"""
     try:
+        if market == "hk":
+            return akshare_market_service.hk_quote_row(code)
+        if market == "us":
+            return akshare_market_service.us_quote_row(code)
         return akshare_service.stock_quote_row(code)
     except akshare_service.AkshareError:
         return {}
@@ -104,9 +109,7 @@ async def _load_positions(session, uid: str) -> list[SimulationPosition]:
     return list(rows)
 
 
-def _position_payload(
-    position: SimulationPosition, quote: dict
-) -> dict:
+def _position_payload(position: SimulationPosition, quote: dict) -> dict:
     current_price = _num(quote.get("最新价")) or position.avg_cost
     market_value = round(current_price * position.quantity, 2)
     cost_value = position.avg_cost * position.quantity
@@ -114,6 +117,7 @@ def _position_payload(
     profit_loss_rate = round(profit_loss / cost_value * 100, 2) if cost_value else 0.0
     return {
         "stock_code": position.code,
+        "market": position.market or "cn",
         "stock_name": position.name or str(quote.get("名称") or ""),
         "quantity": position.quantity,
         "available": position.available,
@@ -133,12 +137,12 @@ async def get_positions(user_id: str) -> dict:
     try:
         async with async_session_factory() as session:
             positions = await _load_positions(session, uid)
-            codes = [p.code for p in positions]
+            items = [(p.market or "cn", p.code) for p in positions]
     except Exception as exc:
         result["error"] = f"查询持仓失败：{exc}"
         return result
 
-    quotes = await asyncio.to_thread(_quote_map, codes)
+    quotes = await asyncio.to_thread(_quote_map, items)
     parsed = [_position_payload(p, quotes.get(p.code.upper(), {})) for p in positions]
     result["success"] = True
     result["positions"] = parsed
@@ -146,19 +150,14 @@ async def get_positions(user_id: str) -> dict:
     return result
 
 
-def _quote_map(codes: list[str]) -> dict[str, dict]:
-    if not codes:
-        return {}
-    try:
-        rows = akshare_service.stock_spot_all()
-    except akshare_service.AkshareError:
-        return {}
-    wanted = {code.upper() for code in codes}
-    return {
-        str(row.get("代码") or "").upper(): row
-        for row in rows
-        if str(row.get("代码") or "").upper() in wanted
-    }
+def _quote_map(items: list[tuple[str, str]]) -> dict[str, dict]:
+    """按标的逐个取行情（hk/us 全市场快照代价过高，不走快照）。"""
+    out: dict[str, dict] = {}
+    for market, code in items:
+        row = _fetch_quote(market, code)
+        if row:
+            out[(code or "").upper()] = row
+    return out
 
 
 async def get_balance(user_id: str) -> dict:
@@ -171,7 +170,7 @@ async def get_balance(user_id: str) -> dict:
             account = await _get_or_create_account(session, uid)
             await session.commit()
             positions = await _load_positions(session, uid)
-            codes = [p.code for p in positions]
+            items = [(p.market or "cn", p.code) for p in positions]
             cash = account.cash
             frozen = account.frozen_cash
             initial = account.initial_cash
@@ -179,7 +178,7 @@ async def get_balance(user_id: str) -> dict:
         result["error"] = f"查询资金失败：{exc}"
         return result
 
-    quotes = await asyncio.to_thread(_quote_map, codes)
+    quotes = await asyncio.to_thread(_quote_map, items)
     market_value = 0.0
     for position in positions:
         quote = quotes.get(position.code.upper(), {})
@@ -225,6 +224,7 @@ async def get_orders(user_id: str) -> dict:
             {
                 "order_id": row.order_id,
                 "stock_code": row.code,
+                "market": row.market or "cn",
                 "stock_name": row.name,
                 "trade_type": row.side,
                 "price": round(row.filled_price or row.price, 3),
@@ -256,7 +256,14 @@ async def place_order(
     uid = _normalize_user(user_id)
     result = {"success": False, "order_id": "", "message": "", "error": None}
 
-    code = (stock_code or "").strip().upper()
+    try:
+        mc = parse_market_code(stock_code)
+    except ValueError as exc:
+        result["error"] = str(exc)
+        return result
+
+    market = mc.market
+    code = mc.symbol
     if not code:
         result["error"] = "股票代码不能为空"
         return result
@@ -267,11 +274,15 @@ async def place_order(
         result["error"] = "交易类型只能是 buy 或 sell"
         return result
 
-    quote = await asyncio.to_thread(_fetch_quote, code)
+    if price is not None and price <= 0:
+        result["error"] = "委托价格必须大于 0"
+        return result
+
+    quote = await asyncio.to_thread(_fetch_quote, market, code)
     latest = _num(quote.get("最新价"))
     name = str(quote.get("名称") or "")
 
-    limit_price = float(price) if price else None
+    limit_price = float(price) if price is not None else None
     if limit_price is None and latest is None:
         result["error"] = "行情暂不可用，无法按市价成交，请改用限价委托"
         return result
@@ -301,7 +312,9 @@ async def place_order(
             position = (
                 await session.execute(
                     select(SimulationPosition).where(
-                        SimulationPosition.user_id == uid, SimulationPosition.code == code
+                        SimulationPosition.user_id == uid,
+                        SimulationPosition.market == market,
+                        SimulationPosition.code == code,
                     )
                 )
             ).scalars().first()
@@ -322,6 +335,7 @@ async def place_order(
             order = SimulationOrder(
                 order_id=order_id,
                 user_id=uid,
+                market=market,
                 code=code,
                 name=name,
                 side=trade_type,
@@ -341,7 +355,12 @@ async def place_order(
                     account.cash = round(account.cash - amount, 2)
                     if position is None:
                         position = SimulationPosition(
-                            user_id=uid, code=code, name=name, quantity=quantity, available=quantity
+                            user_id=uid,
+                            market=market,
+                            code=code,
+                            name=name,
+                            quantity=quantity,
+                            available=quantity,
                         )
                         session.add(position)
                         position.avg_cost = round(deal_price, 3)
@@ -363,6 +382,7 @@ async def place_order(
                     SimulationTrade(
                         order_id=order_id,
                         user_id=uid,
+                        market=market,
                         code=code,
                         side=trade_type,
                         price=round(deal_price, 3),
@@ -425,6 +445,7 @@ async def cancel_order(order_id: str, *, stock_code: str = "", user_id: str) -> 
                     await session.execute(
                         select(SimulationPosition).where(
                             SimulationPosition.user_id == uid,
+                            SimulationPosition.market == (order.market or "cn"),
                             SimulationPosition.code == order.code,
                         )
                     )
@@ -474,6 +495,7 @@ async def cancel_all_orders(user_id: str) -> dict:
                         await session.execute(
                             select(SimulationPosition).where(
                                 SimulationPosition.user_id == uid,
+                                SimulationPosition.market == (order.market or "cn"),
                                 SimulationPosition.code == order.code,
                             )
                         )

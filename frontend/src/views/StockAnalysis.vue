@@ -4,22 +4,43 @@
     <div v-if="!stockCode" class="search-section">
       <h2>股票分析</h2>
       <el-text type="info" style="display:block; margin-bottom:20px;">
-        输入股票代码，获取深度分析报告
+        支持 A股（600519）、港股（00700）、美股（AAPL），确认标的后再进入分析
       </el-text>
-      <el-input
-        v-model="searchInput"
-        placeholder="输入6位股票代码，如 600519（贵州茅台）"
-        class="search-input"
-        size="large"
-        clearable
-        @keyup.enter="handleSearch"
-      >
-        <template #append>
-          <el-button type="primary" @click="handleSearch" :loading="loading">
-            开始分析
-          </el-button>
-        </template>
-      </el-input>
+      <div class="search-row">
+        <el-select v-model="marketChoice" class="market-select" size="large">
+          <el-option label="自动识别" value="auto" />
+          <el-option label="A股" value="cn" />
+          <el-option label="港股" value="hk" />
+          <el-option label="美股" value="us" />
+        </el-select>
+        <el-input
+          v-model="searchInput"
+          placeholder="A股 600519 / 港股 00700 / 美股 AAPL"
+          class="search-input"
+          size="large"
+          clearable
+          @keyup.enter="handleSearch"
+        >
+          <template #append>
+            <el-button type="primary" @click="handleSearch">查询</el-button>
+          </template>
+        </el-input>
+      </div>
+
+      <!-- 跳转前确认：避免输入即跳页，先展示解析结果 -->
+      <div v-if="pendingStock" class="confirm-card">
+        <div class="confirm-text">
+          即将分析
+          <el-tag size="small" type="info" class="confirm-market">{{ pendingStock.marketLabel }}</el-tag>
+          <strong class="confirm-code">{{ pendingStock.displayCode }}</strong>
+          <span v-if="pendingStock.name" class="confirm-name">{{ pendingStock.name }}</span>
+        </div>
+        <div class="confirm-actions">
+          <el-button size="small" @click="cancelSearch">取消</el-button>
+          <el-button size="small" type="primary" @click="confirmSearch">确认分析</el-button>
+        </div>
+      </div>
+
       <div class="stock-examples">
         <span class="example-label">热门股票：</span>
         <span v-for="s in hotStocks" :key="s.code" class="hot-stock-wrap">
@@ -430,15 +451,20 @@ const hotStocks = [
   { name: '宁德时代', code: '300750' },
   { name: '招商银行', code: '600036' },
   { name: '中国平安', code: '601318' },
+  { name: '腾讯控股', code: 'hk00700' },
+  { name: '苹果', code: 'usAAPL' },
 ]
 
 // =========================================================================
 // 响应式状态
 // =========================================================================
 const searchInput = ref('')
+/** 搜索市场：auto 自动识别 / cn / hk / us */
+const marketChoice = ref('auto')
+/** 待确认标的：确认后才跳转分析页 */
+const pendingStock = ref(null)
 const stockCode = ref('')
 const stockName = ref('')
-const loading = ref(false)
 /** 仅行情与图表区域 loading（与财务/舆情异步） */
 const quoteLoading = ref(false)
 const activeTab = ref('chart')
@@ -1545,7 +1571,6 @@ async function loadAllData() {
   buffettStreamRaw.value = ''
   buffettAiError.value = ''
 
-  loading.value = true
   quoteLoading.value = true
   stockName.value = pickStockNameFromDict({}, stockCode.value)
 
@@ -1562,7 +1587,6 @@ async function loadAllData() {
   } finally {
     if (seq === analysisLoadSeq) {
       quoteLoading.value = false
-      loading.value = false
     }
   }
 
@@ -1738,19 +1762,66 @@ function goToStock(code) {
   router.replace(`/analysis/${code}`)
 }
 
+const MARKET_LABELS = { cn: 'A股', hk: '港股', us: '美股' }
+
+/**
+ * 把用户输入解析成内部代码（cn 裸码 / hk+数字 / us+ticker）。
+ * marketChoice 显式指定市场时按其规则拼接，否则自动识别。
+ */
+function resolveStockInput(input, market) {
+  const s = String(input || '').trim()
+  if (!s) return null
+
+  if (market === 'hk') {
+    const digits = s.replace(/^hk/i, '').replace(/\D/g, '')
+    return digits ? { code: 'hk' + digits, market: 'hk' } : null
+  }
+  if (market === 'us') {
+    const ticker = s.replace(/^us/i, '').trim()
+    return ticker ? { code: 'us' + ticker.toUpperCase(), market: 'us' } : null
+  }
+  if (market === 'cn') {
+    const digits = s.replace(/\D/g, '')
+    return digits.length === 6 ? { code: digits, market: 'cn' } : null
+  }
+
+  // 自动识别：显式前缀优先，其次 6 位数字，最后按 ticker 当美股
+  if (/^\d{6}$/.test(s)) return { code: s, market: 'cn' }
+  let m = s.match(/^hk(\d{1,5})$/i)
+  if (m) return { code: 'hk' + m[1], market: 'hk' }
+  m = s.match(/^us([a-z0-9.\-]+)$/i)
+  if (m) return { code: 'us' + m[1].toUpperCase(), market: 'us' }
+  if (/^[a-z][a-z0-9.\-]*$/i.test(s)) return { code: 'us' + s.toUpperCase(), market: 'us' }
+  m = s.match(/^(\d{1,5})$/)
+  if (m) return { code: 'hk' + m[1].padStart(5, '0'), market: 'hk' }
+  return null
+}
+
+/** 解析输入并进入「待确认」状态，用户确认后才跳转 */
 function handleSearch() {
-  const code = searchInput.value.trim()
-  if (!code) {
-    ElMessage.warning('请输入股票代码')
+  const resolved = resolveStockInput(searchInput.value, marketChoice.value)
+  if (!resolved) {
+    ElMessage.warning('请输入有效代码：A股6位 / 港股5位 / 美股字母代码')
     return
   }
-  // 提取6位数字代码
-  const match = code.match(/\d{6}/)
-  if (!match) {
-    ElMessage.warning('请输入有效的6位股票代码')
-    return
+  const hit = hotStocks.find((s) => s.code === resolved.code)
+  pendingStock.value = {
+    ...resolved,
+    marketLabel: MARKET_LABELS[resolved.market] || resolved.market,
+    displayCode: resolved.code.replace(/^(hk|us)/i, ''),
+    name: hit?.name || '',
   }
-  goToStock(match[0])
+}
+
+function cancelSearch() {
+  pendingStock.value = null
+}
+
+function confirmSearch() {
+  const target = pendingStock.value
+  if (!target) return
+  pendingStock.value = null
+  goToStock(target.code)
 }
 
 function selectStock(code) {
@@ -1807,9 +1878,51 @@ onActivated(loadFromRoute)
   font-weight: 700;
   margin-bottom: 8px;
 }
-.search-input {
-  max-width: 540px;
+.search-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 640px;
   margin: 0 auto 20px;
+}
+.market-select {
+  width: 130px;
+  flex: none;
+}
+.search-input {
+  flex: 1;
+}
+/* 跳转前确认卡片 */
+.confirm-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 640px;
+  margin: 0 auto 20px;
+  padding: 12px 16px;
+  text-align: left;
+  background: var(--surface-2, #f6f8fb);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.confirm-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--text-main);
+}
+.confirm-code {
+  font-family: var(--mono, ui-monospace, monospace);
+}
+.confirm-name {
+  color: var(--text-sub);
+}
+.confirm-actions {
+  display: flex;
+  gap: 8px;
+  flex: none;
 }
 .stock-examples {
   display: flex;
