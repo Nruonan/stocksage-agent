@@ -48,8 +48,8 @@ class StockFileCache:
         _STOCK_CACHE_ROOT.mkdir(parents=True, exist_ok=True)
         self._index_file = _STOCK_CACHE_ROOT / "_index.json"
         self._index: dict = {}
+        self._write_lock = threading.Lock()
         self._load_index()
-
     # ---- 索引管理 ----
 
     def _load_index(self):
@@ -88,7 +88,7 @@ class StockFileCache:
 
     # ---- 读写操作 ----
 
-    def get(self, stock_code: str, data_type: str, max_age_hours: int = 24) -> Optional[dict]:
+    def get(self, stock_code: str, data_type: str, max_age_hours: int = 24, same_day_only: bool = False) -> Optional[dict]:
         """
         从文件缓存读取数据
 
@@ -96,6 +96,7 @@ class StockFileCache:
             stock_code: 股票代码
             data_type: 数据类型 (quote/financial/profile/holders/sentiment/news)
             max_age_hours: 最大有效时长（小时），超过则视为过期
+            same_day_only: 为 True 时只接受当日写入的数据（用于行情/舆情等当日免刷新数据）
 
         Returns:
             缓存数据字典，未命中或过期返回 None
@@ -112,6 +113,9 @@ class StockFileCache:
         # 当日数据直接返回（不限小时数）
         if file_date == _today():
             pass
+        elif same_day_only:
+            logger.debug("缓存非当日，已过期: %s/%s", stock_code, data_type)
+            return None
         elif age_hours > max_age_hours:
             logger.debug("缓存过期: %s/%s (%.1f小时前)", stock_code, data_type, age_hours)
             return None
@@ -136,23 +140,24 @@ class StockFileCache:
         Returns:
             是否写入成功
         """
-        filepath = self._data_file(stock_code, data_type)
-        try:
-            wrapper = {
-                "stock_code": stock_code,
-                "data_type": data_type,
-                "cached_at": datetime.now().isoformat(),
-                "cache_date": _today(),
-                "data": data,
-            }
-            filepath.write_text(json.dumps(wrapper, ensure_ascii=False, indent=2), encoding="utf-8")
-            self._update_index(stock_code, data_type)
-            self._save_index()
-            logger.debug("文件缓存写入: %s/%s", stock_code, data_type)
-            return True
-        except Exception as e:
-            logger.warning("写入缓存文件失败 %s: %s", filepath, e)
-            return False
+        with self._write_lock:
+            filepath = self._data_file(stock_code, data_type)
+            try:
+                wrapper = {
+                    "stock_code": stock_code,
+                    "data_type": data_type,
+                    "cached_at": datetime.now().isoformat(),
+                    "cache_date": _today(),
+                    "data": data,
+                }
+                filepath.write_text(json.dumps(wrapper, ensure_ascii=False, indent=2), encoding="utf-8")
+                self._update_index(stock_code, data_type)
+                self._save_index()
+                logger.debug("文件缓存写入: %s/%s", stock_code, data_type)
+                return True
+            except Exception as e:
+                logger.warning("写入缓存文件失败 %s: %s", filepath, e)
+                return False
 
     def has(self, stock_code: str, data_type: str) -> bool:
         """检查是否存在有效缓存"""
@@ -230,24 +235,25 @@ class StockFileCache:
 
     def clear_stock_cache(self, stock_code: Optional[str] = None):
         """清除缓存"""
-        if stock_code:
-            stock_dir = self._stock_dir(stock_code)
-            for f in stock_dir.glob("*.json"):
-                try:
-                    f.unlink()
-                except Exception:
-                    pass
-            code = stock_code.upper()
-            self._index.pop(code, None)
-            self._save_index()
-        else:
-            for f in _STOCK_CACHE_ROOT.glob("**/*.json"):
-                try:
-                    f.unlink()
-                except Exception:
-                    pass
-            self._index.clear()
-            self._save_index()
+        with self._write_lock:
+            if stock_code:
+                stock_dir = self._stock_dir(stock_code)
+                for f in stock_dir.glob("*.json"):
+                    try:
+                        f.unlink()
+                    except Exception:
+                        pass
+                code = stock_code.upper()
+                self._index.pop(code, None)
+                self._save_index()
+            else:
+                for f in _STOCK_CACHE_ROOT.glob("**/*.json"):
+                    try:
+                        f.unlink()
+                    except Exception:
+                        pass
+                self._index.clear()
+                self._save_index()
 
     def get_stats(self) -> dict:
         """获取缓存统计"""

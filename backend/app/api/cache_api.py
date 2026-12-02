@@ -29,7 +29,7 @@ async def grep_search(
     if len(keyword.strip()) > 80:
         return error_response(code=400, message="搜索关键词不能超过 80 个字符")
     fc = get_stock_file_cache()
-    results = fc.grep_search(keyword, data_type)
+    results = await asyncio.to_thread(fc.grep_search, keyword, data_type)
     return success_response(data={
         "keyword": keyword,
         "total_matches": len(results),
@@ -68,7 +68,8 @@ def _get_stock_cache_info_sync(stock_code: str):
 async def cache_stats():
     """获取缓存统计信息"""
     fc = get_stock_file_cache()
-    return success_response(data=fc.get_stats())
+    data = await asyncio.to_thread(fc.get_stats)
+    return success_response(data=data)
 
 
 @router.delete("/clear")
@@ -78,7 +79,7 @@ async def clear_cache(
 ):
     """清除文件缓存"""
     fc = get_stock_file_cache()
-    fc.clear_stock_cache(stock_code)
+    await asyncio.to_thread(fc.clear_stock_cache, stock_code)
     return success_response(message=f"缓存已清除{'(' + stock_code + ')' if stock_code else ''}")
 
 
@@ -86,7 +87,7 @@ async def clear_cache(
 async def list_cached_stocks():
     """列出所有已缓存的股票代码"""
     fc = get_stock_file_cache()
-    codes = fc.get_stock_codes()
+    codes = await asyncio.to_thread(fc.get_stock_codes)
     result = []
     for code in codes:
         types = fc.get_stock_data_types(code)

@@ -43,7 +43,8 @@ scripts/build_exe.py    PyInstaller 打包；run_exe.py 一体化运行入口
 
 `frontend/src/api/index.js` → `/api/v1/<domain>` → `backend/app/api/<domain>.py` → `backend/app/services/<domain>_service.py` → 数据源：
 
-- `akshare_service.py` 为**主数据源**：进程级按接口分组限速、限流错误不重试直接抛出、按数据集分级 TTL 缓存，并统一把 DataFrame 转成 `list[dict]`（中文列名）。上层不得接触 pandas 对象。
+- `akshare_service.py` 为**主数据源**：进程级按接口分组限速、限流错误不重试直接抛出、按数据集分级 TTL 缓存，并统一把 DataFrame 转成 `list[dict]`（中文列名）。上层不得接触 pandas 对象。所有远端调用都跑在 `_AKSHARE_MAX_WORKERS` 专用线程池里并带 `AKSHARE_CALL_TIMEOUT` 超时；限速排队预计超过 `AKSHARE_THROTTLE_MAX_WAIT` 直接抛 `rate_limited`，不再无限 sleep 占住线程池。慢速全量快照（`stock_us_spot_sina` / `stock_hk_spot_sina` 逐页爬数百页，单次 5~15 分钟，远超调用方超时且 `future.cancel()` 杀不掉）走 `_slow_executor` 独立小池，并带同源准入 + `AKSHARE_SLOW_BREAKER_SECONDS` 冷却熔断：同一慢源同时只跑一份、冷却期内直接抛 `rate_limited` 让调用方降级，避免主池线程被占满拖死其它接口。
+- **新鲜度契约**：降级到过期快照时，`_mx_meta` 必须带上 `from_cache=True` 与 `stale_seconds`（`stock_spot_all_with_meta()` / `index_spot_map_with_meta()` / `market_breadth_with_meta()` 是带 meta 的入口，不带 `_with_meta` 的旧函数只返回数据）。`quality_service` 据此把 `staleness.status` 判为 `stale` 并计 `CACHE_STALE` 罚分；新增数据入口时不要再用 `from_cache=False` 硬编码掩盖降级。
 - 妙想 MX 为兜底：`utils/mx_http.py` 发请求，`services/mx_timed_cache.py` 进程内 TTL 缓存，`utils/mx_quota.py` 判定额度耗尽并降级到过期缓存，`utils/mx_fixture.py` 支持 `MX_REPLAY_FIXTURES` 离线回放。
 - 选股/自选股/模拟交易由 service 直接 `import` `skills/` 下的 `mx_xuangu`、`mx_zixuan`、`mx_moni`，**不经过 Agent**。
 - 结果落 PostgreSQL（历史、偏好、模拟交易、质量检查等），行情快照另落 `data/stock_cache/{code}/*.json`。
@@ -90,7 +91,7 @@ docker compose up -d                       # 前端 8080 / 后端 8000 / Postgre
 
 - `agents/tests/test.py` 是需要 yfinance 的手工脚本，不在 pytest 采集范围内，勿放进 `backend/tests/`。
 - 测试基线（现状）：119 passed / 7 failed。已知既有失败分布于 `test_agent_core_runtime.py`（工具注册表选择契约）与 `test_langchain_runtime.py`（structured_market_data 格式化、若干 API 异步调用）——修复前不要把它们误判为本次改动引入的回归。
-
+- 测试基线（现状）：129 passed / 7 failed。已知既有失败分布于 `test_agent_core_runtime.py`（工具注册表选择契约）与 `test_langchain_runtime.py`（structured_market_data 格式化、若干 API 异步调用）——修复前不要把它们误判为本次改动引入的回归。
 ## 编码风格与命名约定
 
 - Python 3.10+，4 空格缩进；新文件优先 `from __future__ import annotations` 并写模块级 docstring（backend 中文、`agents/langchain_runtime` 英文）。
@@ -107,7 +108,7 @@ docker compose up -d                       # 前端 8080 / 后端 8000 / Postgre
 - 复制 `.env.example` 为 `.env`；**`.env` 含真实密钥，禁止提交**。exe 模式从可执行文件同级目录读 `.env`（`override=True`），开发模式从仓库根读取。
 - 主要变量：
   - LLM：`LLM_PROVIDER`（`dashscope-compatible` / `dashscope-native` / `openai-compatible`）、`DASHSCOPE_API_KEY`、`DASHSCOPE_MODEL`、`LLM_MODEL_ID`、`LLM_API_KEY`、`LLM_BASE_URL`、`LLM_TIMEOUT`（实际生效值为 `max(该值, 180)`）、`BUFFETT_MAX_REFLECTIONS`。
-  - 数据源：`MX_APIKEY`、`MX_API_URL`、`MX_CACHE_TTL_SECONDS`（默认 600）、`MX_REPLAY_FIXTURES`、`MX_FIXTURE_DIR`、`TAVILY_API_KEY`（`tavily_search` 工具需要）、`QUALITY_RECORD_ENABLED`。
+  - 数据源：`MX_APIKEY`、`MX_API_URL`、`MX_CACHE_TTL_SECONDS`（默认 600）、`MX_REPLAY_FIXTURES`、`MX_FIXTURE_DIR`、`TAVILY_API_KEY`（`tavily_search` 工具需要）、`QUALITY_RECORD_ENABLED`、`AKSHARE_MAX_WORKERS`（默认 8）、`AKSHARE_CALL_TIMEOUT`（默认 45 秒）、`AKSHARE_THROTTLE_MAX_WAIT`（默认 30 秒）、`AKSHARE_SLOW_MAX_WORKERS`（默认 2）、`AKSHARE_SLOW_BREAKER_SECONDS`（默认 900 秒）。
   - 服务与存储：`BACKEND_HOST`、`BACKEND_PORT`（开发 8000 / exe 默认 5174）、`BACKEND_DEBUG`、`FRONTEND_PORT`、`FRONTEND_DIR`、`DATABASE_URL`、`DATA_DIR`。
 - **端口联动**：改 `BACKEND_PORT` 必须同步 `frontend/vite.config.js` 的 `proxy['/api'].target`；改后端缓存 TTL 宜同步前端 `VITE_DASHBOARD_CACHE_MS`（见 `frontend/src/views/Dashboard.vue`）。
 - `config.py` 中的 Redis 变量当前未被使用，不要据此假设有 Redis 缓存层。

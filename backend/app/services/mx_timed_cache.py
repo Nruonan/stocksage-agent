@@ -55,6 +55,13 @@ class MXTimedCache:
                 return None
             return copy.deepcopy(ent[1])
 
+    def get_stale_age(self, key: str) -> Optional[float]:
+        """返回过期快照的年龄（秒）；无快照返回 None。"""
+        with self._lock:
+            ent = self._data.get(key)
+            if not ent:
+                return None
+            return max(0.0, time.monotonic() - ent[0])
     def set(self, key: str, payload: Any) -> None:
         snap = copy.deepcopy(payload)
         with self._lock:

@@ -11,6 +11,7 @@ import copy
 import logging
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).parent.parent.parent.parent
@@ -439,19 +440,28 @@ def _ak_market_item(row: dict) -> dict:
 
 
 def _fetch_ak_stock_items(code: str) -> list:
-    """个股新闻 + 公告 + 研报合并；单类失败不影响其它类。"""
-    items: list = []
-    errors: list[str] = []
+    """个股新闻 + 公告 + 研报合并；三源并发，单类失败不影响其它类。"""
     sources = (
         ("新闻", "NEWS", akshare_service.stock_news),
         ("公告", "ANNOUNCEMENT", akshare_service.stock_notices),
         ("研报", "REPORT", akshare_service.stock_research),
     )
-    for label, info_type, loader in sources:
+
+    def load(source):
+        label, info_type, loader = source
         try:
             rows = loader(code)
         except akshare_service.AkshareError as exc:
-            errors.append(f"{label}: {exc}")
+            return label, info_type, [], str(exc)
+        return label, info_type, rows, ""
+
+    items: list = []
+    errors: list[str] = []
+    with ThreadPoolExecutor(max_workers=len(sources)) as pool:
+        results = list(pool.map(load, sources))
+    for label, info_type, rows, error in results:
+        if error:
+            errors.append(f"{label}: {error}")
             continue
         for row in rows:
             items.append(_ak_item(row, info_type))
@@ -569,7 +579,7 @@ def analyze_sentiment(code: str) -> dict:
     from app.services.stock_file_cache import get_stock_file_cache
     fc = get_stock_file_cache()
 
-    cached = fc.get(code, "sentiment")
+    cached = fc.get(code, "sentiment", same_day_only=True)
     if cached and cached.get("data") and cached["data"].get("success"):
         return attach_news_quality(cached["data"], identifier=code, data_type="sentiment")
 

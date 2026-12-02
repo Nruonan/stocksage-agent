@@ -235,7 +235,15 @@ def assess_financial_payload(payload: dict | None, *, data_type: str, identifier
             result["warnings"].append("妙想额度耗尽，数据来自降级缓存")
             _add_issue(result, "QUOTA_EXHAUSTED_FALLBACK")
             penalties.append(12)
-        result["staleness"]["status"] = "cached" if meta.get("from_cache") else "fresh"
+        stale_seconds = meta.get("stale_seconds")
+        if isinstance(stale_seconds, (int, float)) and float(stale_seconds) > 0:
+            result["warnings"].append(f"数据来自过期快照（约 {float(stale_seconds):.0f} 秒前）")
+            _add_issue(result, "CACHE_STALE")
+            penalties.append(15)
+            result["staleness"]["status"] = "stale"
+            result["staleness"]["age_seconds"] = float(stale_seconds)
+        else:
+            result["staleness"]["status"] = "cached" if meta.get("from_cache") else "fresh"
         result["staleness"]["cache_ttl_seconds"] = meta.get("cache_ttl_seconds")
 
     return _finalize(result, penalties)
@@ -310,7 +318,15 @@ def assess_news_payload(payload: dict | None, *, identifier: str = "", data_type
             result["warnings"].append("妙想额度耗尽，资讯来自降级缓存")
             _add_issue(result, "QUOTA_EXHAUSTED_FALLBACK")
             penalties.append(12)
-        result["staleness"]["status"] = "cached" if meta.get("from_cache") else "fresh"
+        stale_seconds = meta.get("stale_seconds")
+        if isinstance(stale_seconds, (int, float)) and float(stale_seconds) > 0:
+            result["warnings"].append(f"资讯来自过期快照（约 {float(stale_seconds):.0f} 秒前）")
+            _add_issue(result, "CACHE_STALE")
+            penalties.append(15)
+            result["staleness"]["status"] = "stale"
+            result["staleness"]["age_seconds"] = float(stale_seconds)
+        else:
+            result["staleness"]["status"] = "cached" if meta.get("from_cache") else "fresh"
         result["staleness"]["cache_ttl_seconds"] = meta.get("cache_ttl_seconds")
 
     return _finalize(result, penalties)

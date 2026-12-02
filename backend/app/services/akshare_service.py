@@ -17,8 +17,10 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -48,6 +50,11 @@ _GROUP_INTERVAL: dict[str, float] = {
     "push2": 2.0,
     "datacenter": 0.6,
     "default": 0.6,
+    # 港股 / 美股独立分组，避免与 A 股 push2 共享限流池
+    "hk_push2": 2.0,
+    "us_push2": 2.0,
+    "hk_datacenter": 0.6,
+    "us_datacenter": 0.6,
 }
 
 _RETRYABLE_MARKERS = (
@@ -60,6 +67,25 @@ _RETRYABLE_MARKERS = (
     "503",
     "504",
 )
+
+# akshare 远端调用专用线程池与超时：让限速 sleep 与网络等待都发生在有界池内，
+# 不再占用 FastAPI 默认 to_thread 线程池；排队过长直接拒绝，避免线程被 sleep 占满。
+_AKSHARE_MAX_WORKERS = max(2, int(os.getenv("AKSHARE_MAX_WORKERS", "8")))
+_AKSHARE_CALL_TIMEOUT = max(5.0, float(os.getenv("AKSHARE_CALL_TIMEOUT", "45")))
+_THROTTLE_MAX_WAIT = max(1.0, float(os.getenv("AKSHARE_THROTTLE_MAX_WAIT", "30")))
+_ak_executor = ThreadPoolExecutor(max_workers=_AKSHARE_MAX_WORKERS, thread_name_prefix="akshare")
+
+# 慢速全量快照（新浪美股/港股是逐页爬取数百页，单次 5~15 分钟）隔离到独立小池：
+# 主池超时后 future 无法取消，爬虫会继续霸占线程；连续几次请求就能把主池 8 个线程占满，
+# 拖死财务/日K/指数等其它数据源接口。这里单独放 2 个 worker，并用准入 + 冷却熔断
+# 保证同一慢源同时只跑一份、冷却期内不再重试（美股/港股各自一份，互不排队）。
+_SLOW_SOURCES = frozenset({"stock_us_spot_sina", "stock_hk_spot_sina"})
+_SLOW_MAX_WORKERS = max(1, int(os.getenv("AKSHARE_SLOW_MAX_WORKERS", "2")))
+_SLOW_BREAKER_SECONDS = max(60.0, float(os.getenv("AKSHARE_SLOW_BREAKER_SECONDS", "900")))
+_slow_executor = ThreadPoolExecutor(max_workers=_SLOW_MAX_WORKERS, thread_name_prefix="akshare-slow")
+_slow_lock = threading.Lock()
+_slow_running: dict[str, float] = {}
+_slow_blocked_until: dict[str, float] = {}
 
 
 class AkshareError(RuntimeError):
@@ -86,12 +112,18 @@ class _Throttle:
         self._last: dict[str, float] = {}
 
     def wait(self, group: str) -> None:
-        """占位式限速：锁内只计算并预约时间，锁外 sleep，避免阻塞其它分组。"""
+        """占位式限速：锁内计算并预约时间，锁外 sleep；排队过长直接拒绝保护线程池。"""
         interval = _GROUP_INTERVAL.get(group, _GROUP_INTERVAL["default"])
         with self._lock:
             now = time.monotonic()
             last = self._last.get(group, 0.0)
             wait_for = max(0.0, interval - (now - last))
+            if wait_for > _THROTTLE_MAX_WAIT:
+                raise AkshareError(
+                    f"{group} 请求排队过长（预计等待 {wait_for:.1f}s），已拒绝以保护线程池",
+                    kind="rate_limited",
+                    source=group,
+                )
             self._last[group] = now + wait_for
         if wait_for > 0:
             time.sleep(wait_for)
@@ -125,6 +157,51 @@ def _is_retryable(exc: Exception) -> bool:
     return any(marker in text for marker in _RETRYABLE_MARKERS)
 
 
+def _slow_begin(source: str) -> None:
+    """慢源准入：同一源同时只允许一份全量爬取，冷却期内直接拒绝。"""
+    now = time.monotonic()
+    with _slow_lock:
+        blocked_until = _slow_blocked_until.get(source, 0.0)
+        if blocked_until > now:
+            raise AkshareError(
+                f"{source} 处于慢速快照冷却期（剩余 {int(blocked_until - now)}s），直接使用备用源",
+                kind="rate_limited",
+                source=source,
+            )
+        started = _slow_running.get(source)
+        if started is not None:
+            raise AkshareError(
+                f"{source} 全量快照正在拉取中（已 {int(now - started)}s），不再重复发起",
+                kind="rate_limited",
+                source=source,
+            )
+        _slow_running[source] = now
+
+
+def _slow_finish(source: str) -> None:
+    """慢源结束：清理在跑标记并进入冷却。
+
+    慢源单次耗时远超调用方超时，结果本身用不上，冷却期内重复发起只会不断浪费线程。
+    """
+    with _slow_lock:
+        _slow_running.pop(source, None)
+        _slow_blocked_until[source] = time.monotonic() + _SLOW_BREAKER_SECONDS
+
+
+def _slow_throttled_call(source: str, group: str, fn: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
+    """慢源任务包装：无论成功、失败还是长时间运行结束，都必须释放准入标记。"""
+    try:
+        return _throttled_call(group, fn, args, kwargs)
+    finally:
+        _slow_finish(source)
+
+
+def _throttled_call(group: str, fn: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
+    """在 akshare 专用线程池里先限速再执行远端调用。"""
+    _throttle.wait(group)
+    return fn(*args, **kwargs)
+
+
 def _call(
     group: str,
     source: str,
@@ -133,13 +210,39 @@ def _call(
     retries: int = 1,
     **kwargs: Any,
 ) -> Any:
-    """执行一次受控的 akshare 调用。"""
+    """执行一次受控的 akshare 调用：专用池限速执行 + 超时 + 限流分类。
+
+    慢速全量快照走独立小池，超时后爬虫只会占用慢池，不再牵连主池的其它接口。
+    """
+    slow = source in _SLOW_SOURCES
+    if slow:
+        retries = 0  # 慢源失败即进入冷却，重试只会再拉一次全量快照
+    admitted = False
     attempt = 0
     while True:
         _breaker_check(group, source)
-        _throttle.wait(group)
+        if slow:
+            if not admitted:
+                _slow_begin(source)
+                admitted = True
+            try:
+                future = _slow_executor.submit(_slow_throttled_call, source, group, fn, args, kwargs)
+            except BaseException:
+                _slow_finish(source)
+                raise
+        else:
+            future = _ak_executor.submit(_throttled_call, group, fn, args, kwargs)
         try:
-            return fn(*args, **kwargs)
+            return future.result(timeout=_AKSHARE_CALL_TIMEOUT)
+        except FutureTimeoutError:
+            future.cancel()
+            raise AkshareError(
+                f"{source} 调用超时（>{_AKSHARE_CALL_TIMEOUT:.0f}s）",
+                kind="network",
+                source=source,
+            )
+        except AkshareError:
+            raise
         except Exception as exc:  # akshare 内部异常类型不稳定，统一在此归类
             if _is_rate_limited(exc):
                 # 熔断：限流后一段时间内跳过该分组，避免每次请求都先等东财超时
@@ -216,6 +319,14 @@ def _cache_stale(dataset: str, key: str) -> Any:
     return get_mx_timed_cache().get_stale(_cache_key(dataset, key))
 
 
+
+def _cached_single_flight(dataset: str, key: str, ttl: float, loader: Callable[[], Any]) -> Any:
+    """TTL 缓存命中直接返回；未命中走单飞合并，避免同 key 并发穿透远端。"""
+    cached = _cache_get(dataset, key, ttl)
+    if cached is not None:
+        return cached
+    return _single_flight(f"{dataset}:{key}", loader)
+
 # 全市场快照落盘缓存：进程重启后先给磁盘快照，避免首屏干等十几秒
 _SPOT_DISK_MAX_AGE = 3600.0
 _spot_refresh_lock = threading.Lock()
@@ -253,14 +364,22 @@ def _save_spot_disk(rows: list[dict]) -> None:
         logger.warning("写入全市场快照缓存失败：%s", exc)
 
 
-def _fetch_spot_live() -> list[dict]:
-    """真实拉取全市场快照：东财 → 腾讯 → 过期快照。"""
+def _fresh_meta(source: str) -> dict:
+    return {"from_cache": False, "stale_seconds": 0.0, "source": source}
+
+
+def _stale_meta(age: Optional[float], source: str) -> dict:
+    return {"from_cache": True, "stale_seconds": round(float(age or 0.0), 1), "source": source}
+
+
+def _fetch_spot_live() -> tuple[list[dict], dict]:
+    """真实拉取全市场快照：东财 → 腾讯 → 过期快照；同时返回数据来源新鲜度。"""
     try:
         import akshare as ak
 
         rows = _records(_call("push2", "stock_zh_a_spot_em", ak.stock_zh_a_spot_em))
         if rows:
-            return rows
+            return rows, _fresh_meta("akshare:stock_zh_a_spot_em")
         raise AkshareError(
             "stock_zh_a_spot_em 返回空数据", kind="parse", source="stock_zh_a_spot_em"
         )
@@ -269,11 +388,12 @@ def _fetch_spot_live() -> list[dict]:
 
     fallback = _tx_spot_rows()
     if fallback:
-        return fallback
+        return fallback, _fresh_meta("akshare:stock_zh_a_spot_tx")
     stale = _cache_stale("spot_all", "a_share")
     if stale:
         logger.warning("腾讯快照也不可用，退回全市场过期快照")
-        return stale
+        age = get_mx_timed_cache().get_stale_age(_cache_key("spot_all", "a_share"))
+        return stale, _stale_meta(age, "akshare:stale_snapshot")
     raise AkshareError("东财与腾讯全市场快照均不可用", kind="network", source="stock_zh_a_spot_em")
 
 
@@ -285,7 +405,7 @@ def _refresh_spot_bg() -> None:
             return
         _spot_refreshing = True
     try:
-        rows = _fetch_spot_live()
+        rows, _meta = _fetch_spot_live()
         _cache_set("spot_all", "a_share", rows)
         _save_spot_disk(rows)
         logger.info("全市场快照后台刷新完成：%d 行", len(rows))
@@ -297,31 +417,36 @@ def _refresh_spot_bg() -> None:
 
 
 def stock_spot_all() -> list[dict]:
-    """全市场 A 股实时快照。
+    """全市场 A 股实时快照（仅返回行；需要新鲜度见 stock_spot_all_with_meta）。"""
+    return stock_spot_all_with_meta()[0]
+
+
+def stock_spot_all_with_meta() -> tuple[list[dict], dict]:
+    """全市场 A 股实时快照 + 来源新鲜度 meta。
 
     三级缓存：内存（TTL_SPOT）→ 磁盘快照（1 小时内直接返回并后台异步刷新）
     → 现场拉取；并发请求用单飞合并，避免首屏多个请求各拉一份。
     """
     cached = _cache_get("spot_all", "a_share", TTL_SPOT)
     if cached is not None:
-        return cached
-
+        return cached, _fresh_meta("akshare:spot_all")
     return _single_flight("spot_all", _load_spot_all_miss)
 
 
-def _load_spot_all_miss() -> list[dict]:
+def _load_spot_all_miss() -> tuple[list[dict], dict]:
     snapshot = _load_spot_disk()
     if snapshot is not None:
         rows, saved_at = snapshot
-        if time.time() - saved_at <= _SPOT_DISK_MAX_AGE:
-            _cache_set("spot_all", "a_share", rows)
+        age = time.time() - saved_at
+        if age <= _SPOT_DISK_MAX_AGE:
+            # 不写入 TTL 缓存：磁盘快照最长 1 小时，写入 TTL 会把陈旧数据标成新鲜
             threading.Thread(target=_refresh_spot_bg, daemon=True).start()
-            return rows
+            return rows, _stale_meta(age, "akshare:spot_disk_snapshot")
 
-    rows = _fetch_spot_live()
+    rows, meta = _fetch_spot_live()
     _cache_set("spot_all", "a_share", rows)
     _save_spot_disk(rows)
-    return rows
+    return rows, meta
 
 
 def stock_quote_row(code: str) -> dict:
@@ -337,14 +462,19 @@ def stock_quote_row(code: str) -> dict:
 
 
 def index_spot_map() -> dict[str, dict]:
-    """沪深重要指数实时行情，按指数名称索引（5min 缓存 + 并发单飞）。"""
+    """沪深重要指数实时行情，按指数名称索引（仅返回映射）。"""
+    return index_spot_map_with_meta()[0]
+
+
+def index_spot_map_with_meta() -> tuple[dict[str, dict], dict]:
+    """沪深重要指数实时行情 + 来源新鲜度 meta（5min 缓存 + 并发单飞）。"""
     cached = _cache_get("index_spot", "important", TTL_INDEX)
     if cached is not None:
-        return cached
+        return cached, _fresh_meta("akshare:index_spot")
     return _single_flight("index_spot", _load_index_spot_miss)
 
 
-def _load_index_spot_miss() -> dict[str, dict]:
+def _load_index_spot_miss() -> tuple[dict[str, dict], dict]:
     try:
         import akshare as ak
 
@@ -372,15 +502,16 @@ def _load_index_spot_miss() -> dict[str, dict]:
         fallback = _sina_index_rows()
         if fallback:
             _cache_set("index_spot", "important", fallback)
-            return fallback
+            return fallback, _fresh_meta("akshare:index_zh_spot_sina")
         stale = _cache_stale("index_spot", "important")
         if stale is None:
             raise
         logger.warning("新浪指数也不可用，退回指数过期快照")
-        return stale
+        age = get_mx_timed_cache().get_stale_age(_cache_key("index_spot", "important"))
+        return stale, _stale_meta(age, "akshare:stale_index_snapshot")
 
     _cache_set("index_spot", "important", mapping)
-    return mapping
+    return mapping, _fresh_meta("akshare:index_zh_spot_em")
 
 
 def index_row(name: str) -> dict:
@@ -413,53 +544,52 @@ def stock_financial_latest(code: str) -> dict:
     if not target:
         raise AkshareError("股票代码不能为空", kind="not_found", source="stock_financial_abstract")
 
-    cached = _cache_get("financial", target, TTL_FINANCIAL)
-    if cached is not None:
-        return cached
+    def miss() -> dict:
+        import akshare as ak
 
-    import akshare as ak
-
-    df = _call(
-        "datacenter",
-        "stock_financial_abstract",
-        ak.stock_financial_abstract,
-        symbol=target,
-        retries=1,
-    )
-    rows = _records(df)
-    if not rows:
-        raise AkshareError(
-            f"未获取到 {target} 的财务摘要", kind="not_found", source="stock_financial_abstract"
+        df = _call(
+            "datacenter",
+            "stock_financial_abstract",
+            ak.stock_financial_abstract,
+            symbol=target,
+            retries=1,
         )
+        rows = _records(df)
+        if not rows:
+            raise AkshareError(
+                f"未获取到 {target} 的财务摘要", kind="not_found", source="stock_financial_abstract"
+            )
 
-    period_columns = sorted(
-        (key for key in rows[0].keys() if key.isdigit() and len(key) == 8),
-        reverse=True,
-    )
-    today = date.today().strftime("%Y%m%d")
-    period = next((p for p in period_columns if p <= today), period_columns[0] if period_columns else "")
-    if not period:
-        raise AkshareError(
-            f"{target} 财务摘要缺少报告期列", kind="parse", source="stock_financial_abstract"
+        period_columns = sorted(
+            (key for key in rows[0].keys() if key.isdigit() and len(key) == 8),
+            reverse=True,
         )
+        today = date.today().strftime("%Y%m%d")
+        period = next((p for p in period_columns if p <= today), period_columns[0] if period_columns else "")
+        if not period:
+            raise AkshareError(
+                f"{target} 财务摘要缺少报告期列", kind="parse", source="stock_financial_abstract"
+            )
 
-    metrics: dict[str, Any] = {}
-    for row in rows:
-        name = str(_pick(row, "指标") or "").strip()
-        if not name or name in metrics:
-            continue
-        value = row.get(period)
-        if value is None:
-            continue
-        metrics[name] = value
-    if not metrics:
-        raise AkshareError(
-            f"{target} 在报告期 {period} 无财务指标", kind="not_found", source="stock_financial_abstract"
-        )
+        metrics: dict[str, Any] = {}
+        for row in rows:
+            name = str(_pick(row, "指标") or "").strip()
+            if not name or name in metrics:
+                continue
+            value = row.get(period)
+            if value is None:
+                continue
+            metrics[name] = value
+        if not metrics:
+            raise AkshareError(
+                f"{target} 在报告期 {period} 无财务指标", kind="not_found", source="stock_financial_abstract"
+            )
 
-    payload = {"period": period, "metrics": metrics}
-    _cache_set("financial", target, payload)
-    return payload
+        payload = {"period": period, "metrics": metrics}
+        _cache_set("financial", target, payload)
+        return payload
+
+    return _cached_single_flight("financial", target, TTL_FINANCIAL, miss)
 
 
 def stock_profile(code: str) -> dict:
@@ -468,34 +598,32 @@ def stock_profile(code: str) -> dict:
     if not target:
         raise AkshareError("股票代码不能为空", kind="not_found", source="stock_individual_info_em")
 
-    cached = _cache_get("profile", target, TTL_PROFILE)
-    if cached is not None:
-        return cached
+    def miss() -> dict:
+        import akshare as ak
 
-    import akshare as ak
-
-    df = _call(
-        "push2",
-        "stock_individual_info_em",
-        ak.stock_individual_info_em,
-        symbol=target,
-        retries=1,
-    )
-    rows = _records(df)
-    profile: dict[str, Any] = {}
-    for row in rows:
-        key = _pick(row, "item", "ITEM", "项目")
-        value = _pick(row, "value", "VALUE", "值")
-        if key is None:
-            continue
-        profile[str(key).strip()] = value
-    if not profile:
-        raise AkshareError(
-            f"未获取到 {target} 的公司概况", kind="not_found", source="stock_individual_info_em"
+        df = _call(
+            "push2",
+            "stock_individual_info_em",
+            ak.stock_individual_info_em,
+            symbol=target,
+            retries=1,
         )
-    _cache_set("profile", target, profile)
-    return profile
+        rows = _records(df)
+        profile: dict[str, Any] = {}
+        for row in rows:
+            key = _pick(row, "item", "ITEM", "项目")
+            value = _pick(row, "value", "VALUE", "值")
+            if key is None:
+                continue
+            profile[str(key).strip()] = value
+        if not profile:
+            raise AkshareError(
+                f"未获取到 {target} 的公司概况", kind="not_found", source="stock_individual_info_em"
+            )
+        _cache_set("profile", target, profile)
+        return profile
 
+    return _cached_single_flight("profile", target, TTL_PROFILE, miss)
 
 def _recent_report_periods(limit: int = 3) -> list[str]:
     """最近的若干个已过季末报告期（yyyymmdd），用于股东数据回退。"""
@@ -531,43 +659,42 @@ def stock_holders(code: str) -> list[dict]:
     if not target:
         raise AkshareError("股票代码不能为空", kind="not_found", source="stock_gdfx_top_10_em")
 
-    cached = _cache_get("holders", target, TTL_HOLDERS)
-    if cached is not None:
-        return cached
+    def miss() -> list[dict]:
+        import akshare as ak
 
-    import akshare as ak
+        symbol = _market_prefixed(target)
+        last_error: Optional[AkshareError] = None
+        for period in _recent_report_periods(limit=3):
+            try:
+                df = _call(
+                    "datacenter",
+                    "stock_gdfx_top_10_em",
+                    ak.stock_gdfx_top_10_em,
+                    symbol=symbol,
+                    date=period,
+                    retries=0,
+                )
+            except AkshareError as exc:
+                if exc.kind == "rate_limited":
+                    raise
+                last_error = exc
+                continue
+            rows = _records(df)
+            if rows:
+                _cache_set("holders", target, rows)
+                return rows
 
-    symbol = _market_prefixed(target)
-    last_error: Optional[AkshareError] = None
-    for period in _recent_report_periods(limit=3):
-        try:
-            df = _call(
-                "datacenter",
-                "stock_gdfx_top_10_em",
-                ak.stock_gdfx_top_10_em,
-                symbol=symbol,
-                date=period,
-                retries=0,
+        if last_error is not None:
+            raise AkshareError(
+                f"未获取到 {target} 的十大股东：{last_error}", kind="not_found", source="stock_gdfx_top_10_em"
             )
-        except AkshareError as exc:
-            if exc.kind == "rate_limited":
-                raise
-            last_error = exc
-            continue
-        rows = _records(df)
-        if rows:
-            _cache_set("holders", target, rows)
-            return rows
-
-    if last_error is not None:
         raise AkshareError(
-            f"未获取到 {target} 的十大股东：{last_error}", kind="not_found", source="stock_gdfx_top_10_em"
+            f"未获取到 {target} 的十大股东（最近报告期均无数据）",
+            kind="not_found",
+            source="stock_gdfx_top_10_em",
         )
-    raise AkshareError(
-        f"未获取到 {target} 的十大股东（最近报告期均无数据）",
-        kind="not_found",
-        source="stock_gdfx_top_10_em",
-    )
+
+    return _cached_single_flight("holders", target, TTL_HOLDERS, miss)
 
 
 # =============================================================================
@@ -871,7 +998,12 @@ def fund_nav(code: str, indicator: str = "单位净值走势") -> list[dict]:
 
 def market_breadth() -> dict:
     """全市场涨跌家数与成交额（基于实时快照统计，不额外发请求）。"""
-    rows = stock_spot_all()
+    return market_breadth_with_meta()[0]
+
+
+def market_breadth_with_meta() -> tuple[dict, dict]:
+    """全市场涨跌家数与成交额 + 来源新鲜度 meta。"""
+    rows, meta = stock_spot_all_with_meta()
     up = down = flat = 0
     amount = 0.0
     for row in rows:
@@ -893,7 +1025,7 @@ def market_breadth() -> dict:
         "down": down,
         "flat": flat,
         "amount": round(amount, 2),
-    }
+    }, meta
 
 
 # 分钟线缓存 TTL
