@@ -2,7 +2,7 @@
 
 > 状态：设计稿
 > 适用代码：`agents/langchain_runtime/`、`backend/app/api/chat.py`
-> 前置文档：`docs/general-chat-agent-pipeline-design.md`、`docs/Agent核心架构深度剖析.md`
+> 前置文档：`docs/general-chat-agent-pipeline-design.md`、`docs/Agent核心架构深度剖析.md`、`docs/langgraph-orchestration-design.md`（编排层）、`docs/context-memory-multi-agent-design.md`（上下文与记忆层）
 
 ---
 
@@ -102,7 +102,7 @@ UserRequest ───────────►│  DeepResearchOrchestrator �
 
 ### 三个关键设计原则
 
-1. **黑板模式，不互传上下文。** 分析师之间零通信，只通过 `EvidenceBoard` 交换结构化证据。避免 N² 上下文复制。
+1. **黑板模式，不互传上下文。** 分析师之间零通信，只通过 `EvidenceBoard` 交换结构化证据，避免 N² 上下文复制。**实现层由 `ContextAssembler` 的 audience 白名单强制**（见第四节末），不依赖 prompt 自律。
 2. **每个智能体是一个标准 `AgentRuntime`。** 复用 `agents/langchain_runtime/core/runtime.py:22` 的七段式（memory→perception→planning→policy→execution→evidence→synthesis），只是 `synthesize` 阶段被替换为"产出 AnalystResult 而非回答用户"。
 3. **只有 Synthesizer 面向用户。** 其他所有 agent 的产出都是结构化数据，不产生用户可见文本。
 
@@ -132,6 +132,14 @@ Batch 4：synthesizer（流式输出）
 ```
 
 `valuation` 与 `reviewer` 并行但**互不可见**——这是红队有效性的前提，必须在编排层强制，不能只靠 prompt 约束。
+
+### 上下文可见性（实现层强制）
+
+角色表里的"互不可见"不能只靠 prompt 约束，由 `ContextAssembler` 的 `audience` 白名单强制（完整矩阵见 `docs/context-memory-multi-agent-design.md` 第四节）。三条落地规则：
+
+- `audience="analyst:<dim>"` 永远匹配不到其他分析师的 `analyst_result`，只拿 `brief` + `preference` + 本维度 `stock_memory`；
+- `reviewer` 只读 `evidence` 快照与结论摘要，拿不到 `scores` 的推导过程；
+- `preference`（排除行业、最大仓位、风险承受度）对**所有角色**可见——红队必须知道硬约束才能判定越界。
 
 ### 各角色的输出契约
 
@@ -314,6 +322,8 @@ payload 示例：
 | Agent 最大并发 | 3 | 排队 |
 | 单用户日配额 | 10 次 | 拒绝并提示 |
 
+> 本表是**任务级**预算；每个角色实际可用的上下文 token 由 `ContextAssembler` 按 `audience` 分配（见 `docs/context-memory-multi-agent-design.md` 第五节），角色预算之和不得超过本节 `token_budget`。
+
 ### 8.3 实现方式
 
 - 分析师并行用 `concurrent.futures.ThreadPoolExecutor`，与 `core/execution.py:48` 的 `execute_plan` 保持同一模式（同步 LLM 客户端，无需改 async）；
@@ -376,12 +386,24 @@ agents/langchain_runtime/deep_research/
   prompts.py           # 各角色 system prompt
 ```
 
+### 新增上下文层（跨通道共享）
+
+```text
+agents/langchain_runtime/memory/
+  __init__.py
+  blocks.py       # ContextBlock / ContextRequest / ContextScope
+  assembler.py    # ContextAssembler：可见性过滤 + 预算填充 + ContextReport
+  budget.py       # 按角色的默认 token 预算表（写死，不做配置开关）
+```
+
+深通道每个角色取上下文一律经 `ContextAssembler`，**禁止在 agent 内自行拼历史**；契约见 `docs/context-memory-multi-agent-design.md`。放 `memory/` 而不是 `context/`，因为 `agents/langchain_runtime/context.py` 已存在，同名包会导入冲突。
+
 ### 新增数据能力（深通道依赖）
 
 | 能力 | 位置 | 说明 |
 |---|---|---|
-| 技术指标计算 | `backend/app/services/indicators.py`（新增） | MACD/KDJ/RSI/BOLL/MA，纯函数，日 K 输入 |
-| 技术指标入口 | `market_service` 新增 `get_stock_technical(code)` | 复用已有 `get_stock_history` |
+| 技术指标语义信号 | `backend/app/services/indicator_service.py`（已存在，扩展信号字段） | MACD/KDJ/RSI/BOLL/MA 序列已就绪；补金叉/死叉/超买/超卖/均线多头等布尔信号 |
+| 技术指标入口 | `market_service.get_stock_indicators(code, days)`（已存在） | 直接复用，无需新增 |
 | 结构化分支 | `structured_stock_data.py` 增加 technical/capital section | 见该文件 `_structured_single_stock_text` 的 sections 列表 |
 | 评分卡计算 | `agents/langchain_runtime/deep_research/scoring.py` | 权重与因子归一化，纯代码 |
 
@@ -437,7 +459,7 @@ async def deep_research_stream(body: DeepResearchRequest, ...)
 | 阶段 | 内容 | 产出 | 预估 |
 |---|---|---|---|
 | **P0 骨架** | `board.py` + `state.py` + `orchestrator.py` + `analysts/base.py`；只接 2 个分析师（fundamental、technical）+ 简单 synthesizer | 能跑通端到端，2 分钟出结果 | 3~4 天 |
-| **P1 全角色** | 补齐 capital / sentiment / industry / valuation / reviewer；接入 `indicators.py` 与评分卡 | 完整的五维分析 + 红队 | 5~7 天 |
+| **P1 全角色** | 补齐 capital / sentiment / industry / valuation / reviewer；接入技术指标语义信号与评分卡 | 完整的五维分析 + 红队 | 5~7 天 |
 | **P2 仲裁与预算** | `arbitration.py` + `budget.py` + 降级矩阵 + 冲突标注 | 结论可收敛、超时可控 | 3 天 |
 | **P3 交付形态** | 前端 trace 面板 + 评分雷达图 + evidence 回溯；报告模板渲染（非 AI 手写 HTML） | 可交付的深度报告 | 4~5 天 |
 | **P4 增量刷新** | 数据快照与结论分层，刷新行情只重算指标与评分，不重跑全部分析师 | 二次打开 10 秒内 | 2~3 天 |

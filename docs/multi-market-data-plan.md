@@ -37,24 +37,25 @@
 
 ### 2.3 数据源策略：东财主 + 新浪兜底 + 独立限流池
 
-现有 A 股模式是「东财 `_em` 主源 → 备用源兜底」。港股 / 美股沿用，但**限流分组与 A 股 push2 彻底隔离**，避免跨市场查询拖累 A 股主链路被东财限流。
+港股 / 美股**不使用全市场快照接口**。东财 `stock_hk_spot_em` / `stock_us_spot_em` 与新浪 `stock_us_spot_sina` 都是全市场分页抓取（美股实测 40s 以上、新浪 900+ 页），单只股票查询的代价完全不可接受。改为**按标的**取数，并保持限流分组与 A 股 push2 隔离。
 
 | 数据 | 主源 | 兜底 | 限流分组 |
 |---|---|---|---|
-| 港股行情 | `stock_hk_spot_em` | `stock_hk_spot_sina` | `hk_push2` |
+| 港股行情 | `stock_hk_hist_sina` 最后两根日线推导 | — | `default` |
 | 港股日 K | `stock_hk_hist_em` | `stock_hk_hist_sina` | `hk_push2` |
 | 港股分钟 | `stock_hk_hist_min_em` | 降级返回错误（暂无新浪分钟兜底） | `hk_push2` |
 | 港股财务 | `stock_hk_financial_indicator_em` | 妙想兜底 | `hk_datacenter` |
-| 美股行情 | `stock_us_spot_em` | `stock_us_spot_sina` | `us_push2` |
-| 美股日 K | `stock_us_hist_em` | `stock_us_hist_sina` | `us_push2` |
-| 美股分钟 | `stock_us_hist_min_em` | 降级返回错误 | `us_push2` |
+| 美股行情 | `stock_us_hist_sina` 最后两根日线推导 | — | `default` |
+| 美股日 K | `stock_us_hist_sina` | — | `default` |
+| 美股分钟 | `stock_us_hist_min_em`（105/106/107 内部码依次试探） | 降级返回错误 | `us_push2` |
 | 美股财务 | `stock_financial_us_analysis_indicator_em` | 妙想兜底 | `us_datacenter` |
 
-实测结论（akshare 1.20.73）：
+实测结论（akshare 1.20.73，本机）：
 
-- `stock_hk_financial_indicator_em("00700")`、`stock_financial_us_analysis_indicator_em("AAPL")` **正常返回**。
-- 东财 push2 行情类接口当前 IP 会触发 `Push2RateLimitError`，说明必须走独立分组 + 熔断 + 新浪兜底。
-- 新浪兜底接口偏慢，需沿用「先缓存后远端、失败降级并标注来源」的既有约定。
+- 单标的行情（新浪日线推导）：美股冷启 4.5s、港股 0.8s，命中缓存 0ms；对比全市场快照 40s+。
+- `stock_hk_financial_indicator_em("00700")`、`stock_financial_us_analysis_indicator_em("AAPL")` 正常返回。
+- `stock_individual_spot_xq` 需要雪球 token，不可用；`stock_us_name_sina` 抓取过慢（>180s），故港股 / 美股名称留空，由前端热门股字典兜底。
+- 东财 push2 行情类接口当前 IP 易触发 `Push2RateLimitError`，故美股日 K 直接用新浪，不再依赖东财内部码映射。
 
 ### 2.4 新服务文件隔离
 
@@ -165,19 +166,20 @@ else:
 
 ### 5.1 `StockAnalysis.vue`
 
-- `handleSearch()` 的 `/\d{6}/` 改为市场感知解析：
-  - `hk` + 数字 / 输入 `00700`（配合市场下拉或自动识别）→ `hk00700`
-  - 字母 ticker → `usAAPL`
-  - 6 位数字 → 裸码（兼容现状）
+- 搜索区新增「市场」下拉（auto / A股 / 港股 / 美股），placeholder 与说明文案明示三个市场。
+- `handleSearch()` 改为两步：先解析并**展示确认卡片**（市场 + 代码 + 名称），点「确认分析」才跳转；避免输入即跳页。
+- `resolveStockInput(input, market)` 解析规则：
+  - 指定市场时按其规则拼接（港股补 `hk` 前缀、美股大写加 `us` 前缀、A股取 6 位数字）；
+  - auto 模式：`hk` + 数字 → 港股；`us` + ticker → 美股；6 位数字 → A股；纯字母 → 美股；1~5 位数字 → 港股并左补 0。
 - 路由 `/analysis/:code` 不变，code 直接传 `hk00700` / `usAAPL`。
-- `stockName` 字典与热门股票列表：港股 / 美股名称取自各自 spot 快照的「名称」列，扩展 `loadStockDict`。
-- 搜索框可选加「市场」下拉（cn/hk/us），用于消歧义；不加也能靠前缀规则跑通。
+- 热门股票列表补入腾讯控股（`hk00700`）与苹果（`usAAPL`），并在 `pickStockNameFromDict` 里做名称兜底。
 
 ### 5.2 自选股 / 模拟交易（P1，可选）
 
-- `watchlist_service._resolve_stock` 的 `/\d{6}/` 改为 `parse_market_code`；`_fetch_quote_map` 按市场分别取快照。
-- `Simulation.vue` 的 `stock_code.length < 6` 校验改为市场感知。
+- `watchlist_service._resolve_stock` 用 `parse_market_code` 解析并落 `market`；
+  `_fetch_quote_map` / `_quote_map` 改为**按标的**逐个取行情（cn 走 A 股快照，hk/us 走单标的推导），不再拉全市场快照。
 - DB 调整见「数据库调整说明」：标的实体表加 `market` 列与唯一约束，日志类表仅存带前缀 code、零改动。
+- `Simulation.vue` 的 `stock_code.length < 6` 校验改为非空校验，允许 `hk00700` / `usAAPL`。
 
 ## 6. 分阶段落地
 
