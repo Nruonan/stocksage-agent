@@ -1,0 +1,134 @@
+# 仓库指南
+
+面向本仓库贡献者与 AI 编码代理的现状说明。业务背景与功能清单见 [README.md](README.md)，部署细节见 [DEPLOY.md](DEPLOY.md)。
+
+A 股投资分析工具：Vue3 + FastAPI + LangChain（DashScope/Qwen），行情与财务数据主链路走 akshare，妙想 API 作为兜底数据源。
+
+## 项目结构与模块组织
+
+```
+backend/app/            FastAPI 后端（导入前缀 app.*）
+  main.py               应用入口：sys.path 注入、lifespan、CORS、路由注册、SPA 托管
+  config.py             Settings 单例（.env 加载、exe/开发双模式路径、就绪性判定）
+  api/<domain>.py       路由层：请求校验 + 响应封装，prefix 不含 /api/v1
+  services/<domain>_service.py  业务逻辑层
+  models/<entity>.py    SQLAlchemy 异步模型
+  utils/                统一响应、妙想 HTTP/配额/fixture、单位换算
+agents/                 智能体层（导入前缀 agents.*）
+  agent_system.py       AgentSystem 门面 + 全局单例 get_agent_system()
+  langchain_runtime/    实际内核：llm_factory / middleware / event_adapter / coordinator 等
+  langchain_runtime/core/         通用运行时（state→execution→evidence→reflection→synthesis）
+  langchain_runtime/general_chat/ 通用聊天流水线（planner→tool_plan→executor→evidence）
+  langchain_runtime/tools/        LangChain 工具封装
+  <domain>_agent.py     兼容旧导入路径的 re-export 层，不含业务逻辑
+frontend/src/           Vue3 + Element Plus + ECharts
+  views/                页面；components/ 公共组件；api/ axios 与 WS 封装
+  router/               index.js 路由表 + route-loaders.js 分包加载器
+skills/                 东方财富妙想 Skill（第三方脚本 + 参考文档），被 services 与 tools 按路径导入
+backend/fixtures/mx_raw/  妙想原始响应回放样本（本地生成，不入库）
+data/                   运行时数据：stock_cache/ 文件缓存、memory/ 仪表盘快照
+docs/                   设计与规划文档（架构剖析、路线图、实施方案）
+scripts/build_exe.py    PyInstaller 打包；run_exe.py 一体化运行入口
+```
+
+关键点：
+
+- **sys.path 约定**：`backend/app/main.py` 与 `run_exe.py` 手动把 `backend/`、仓库根、`agents/` 插入 `sys.path`，因此 backend 内用 `from app.xxx`，跨层用 `from agents.xxx`。新增模块沿用该约定，不要改成相对导入。
+- **兼容层不动**：`agents/advisor_agent.py`、`coordinator_agent.py`、`sentiment_agent.py`、`data_analysis_agent.py`、`general_advisor_agent.py` 仅转发到 `agents/langchain_runtime/`，改动请落到内核文件。
+- **勿手工编辑**：`frontend/dist/`（构建产物）、`skills/`（第三方妙想脚本）、`data/`、`outputs/`、`.venv/`、`.superpowers/`、`backend/fixtures/mx_raw/*.json`（本地回放样本）。
+
+## 核心业务工作流
+
+### 1. 行情/财务/选股类请求（非 LLM）
+
+`frontend/src/api/index.js` → `/api/v1/<domain>` → `backend/app/api/<domain>.py` → `backend/app/services/<domain>_service.py` → 数据源：
+
+- `akshare_service.py` 为**主数据源**：进程级按接口分组限速、限流错误不重试直接抛出、按数据集分级 TTL 缓存，并统一把 DataFrame 转成 `list[dict]`（中文列名）。上层不得接触 pandas 对象。
+- 妙想 MX 为兜底：`utils/mx_http.py` 发请求，`services/mx_timed_cache.py` 进程内 TTL 缓存，`utils/mx_quota.py` 判定额度耗尽并降级到过期缓存，`utils/mx_fixture.py` 支持 `MX_REPLAY_FIXTURES` 离线回放。
+- 选股/自选股/模拟交易由 service 直接 `import` `skills/` 下的 `mx_xuangu`、`mx_zixuan`、`mx_moni`，**不经过 Agent**。
+- 结果落 PostgreSQL（历史、偏好、模拟交易、质量检查等），行情快照另落 `data/stock_cache/{code}/*.json`。
+
+### 2. AI 分析（舆情 / 数据分析 / 巴菲特）流式
+
+`POST /api/v1/sentiment/analyze/stream`、`/api/v1/data-analysis/analyze/stream`、`/api/v1/buffett/...` → `api/*.py` 包装为 `StreamingResponse`（NDJSON）→ `agent_system.get_agent_system()` → `agents/langchain_runtime/{sentiment,data_analysis,buffett}.py` → `core/runtime.py` 串联 memory→perception→plan→execute→reflect→synthesize → 经 `core/events.py`、`event_adapter.py` 转成 `{type, content}` 事件逐条下发。前端 `components/StreamOutput.vue` 消费同一协议。
+
+### 3. 通用金融聊天
+
+`POST /api/v1/chat/general/stream`（另有 WebSocket 变体 `WS /api/v1/chat/ws`，见 `api/chat_ws.py` + `services/chat_ws_hub.py`）→ `services/chat_service.py` → `agents/langchain_runtime/general_chat/pipeline.py`：语义规划（`planner.py`）→ 工具计划（`tool_plan.py`）→ 执行（`executor.py`，工具来自 `tool_registry.py`）→ 证据聚合（`evidence.py`）→ 合成（`prompts.py`）。单维度结果直接推送，多维度由 LLM 流式整合，篇幅由 `agents/text_truncation.py` 控制在自然边界。
+
+### 4. 股票对话 + 协调者调度
+
+`POST /api/v1/chat/stream` → `chat_service.py` → `agents/langchain_runtime/coordinator.py`：LLM 结构化路由输出 `none` / `data` / `sentiment` / `advisor` 组合 → 子 Agent 非流式顺序执行（带字数上限）→ 单一结果直推，多结果流式整合。会话与洞察落 `conversation`、`session_insight` 表。
+
+### 5. 数据源调用入口（工具注册表）
+
+`agents/langchain_runtime/tool_registry.py` 是工具的唯一登记处，每个 `ToolDescriptor` 声明 `capabilities`、`requires_env`、`freshness`、`best_for`、`fallback`、`examples` 等契约字段，运行时会把这些字段拼进提示词供模型选工具。当前登记：`current_time`、`tavily_search`、`mx_search`、`mx_data`、`structured_market_data`、`buffett`。
+
+## 构建与开发命令
+
+```powershell
+# Python 依赖（仓库根 requirements.txt 仅聚合 backend/requirements.txt）
+pip install -r requirements.txt
+
+# 后端（仓库根执行；须保持端口 8000，与 vite proxy 一致）
+python -m uvicorn backend.app.main:app --host 0.0.0.0 --port 8000 --reload
+
+# 前端
+cd frontend; npm install; npm run dev      # http://localhost:5173，/api 代理到 8000
+cd frontend; npm run build                 # 产出 frontend/dist，供 SPA 托管/exe 打包使用
+
+# 测试（必须在 backend/ 下执行，pytest.ini 的 testpaths=tests）
+cd backend; python -m pytest -q
+
+# 一体化运行 / 打包
+python run_exe.py                          # 等价于用 app.main 起服务（开发态端口 8000）
+python scripts/build_exe.py                # 输出 dist_exe/；--check 仅检查环境，--rebuild-frontend 强制重建前端
+
+# Docker
+docker compose up -d                       # 前端 8080 / 后端 8000 / PostgreSQL 5432
+```
+
+- `agents/tests/test.py` 是需要 yfinance 的手工脚本，不在 pytest 采集范围内，勿放进 `backend/tests/`。
+- 测试基线（现状）：119 passed / 7 failed。已知既有失败分布于 `test_agent_core_runtime.py`（工具注册表选择契约）与 `test_langchain_runtime.py`（structured_market_data 格式化、若干 API 异步调用）——修复前不要把它们误判为本次改动引入的回归。
+
+## 编码风格与命名约定
+
+- Python 3.10+，4 空格缩进；新文件优先 `from __future__ import annotations` 并写模块级 docstring（backend 中文、`agents/langchain_runtime` 英文）。
+- 后端分层严格：`api/` 只做参数校验与响应封装，业务全在 `services/`；模型全部继承 `models/database.py` 的 `Base`。
+- 响应统一用 `app/utils/response.py` 的 `success_response` / `error_response`，返回 `{code, message, data}`；`code=0` 成功，非 0 为业务错误码。
+- 流式事件统一走 `core/events.py` 与 `event_adapter.py` 产出 NDJSON，不要在各业务文件里手写 `json.dumps` 拼接格式。
+- 命名：后端 snake_case，服务文件 `<domain>_service.py`，API 文件 `<domain>.py`，模型文件 `<entity>.py`；前端组件 `PascalCase.vue`，store 用 `useXxx.js`，工具函数 camelCase，路径别名 `@` → `frontend/src`。
+- 异常：快速暴露，不做静默兜底；确需降级处（如仪表盘预热、妙想额度耗尽）必须打印日志并把降级状态回传前端（`_mx_meta` 等字段）。
+- 注释仅解释非显然逻辑，用中文；不要复述代码。
+- 仓库未配置任何 lint / formatter（无 ruff、eslint、prettier），沿用相邻文件既有风格即可。
+
+## 配置与环境
+
+- 复制 `.env.example` 为 `.env`；**`.env` 含真实密钥，禁止提交**。exe 模式从可执行文件同级目录读 `.env`（`override=True`），开发模式从仓库根读取。
+- 主要变量：
+  - LLM：`LLM_PROVIDER`（`dashscope-compatible` / `dashscope-native` / `openai-compatible`）、`DASHSCOPE_API_KEY`、`DASHSCOPE_MODEL`、`LLM_MODEL_ID`、`LLM_API_KEY`、`LLM_BASE_URL`、`LLM_TIMEOUT`（实际生效值为 `max(该值, 180)`）、`BUFFETT_MAX_REFLECTIONS`。
+  - 数据源：`MX_APIKEY`、`MX_API_URL`、`MX_CACHE_TTL_SECONDS`（默认 600）、`MX_REPLAY_FIXTURES`、`MX_FIXTURE_DIR`、`TAVILY_API_KEY`（`tavily_search` 工具需要）、`QUALITY_RECORD_ENABLED`。
+  - 服务与存储：`BACKEND_HOST`、`BACKEND_PORT`（开发 8000 / exe 默认 5174）、`BACKEND_DEBUG`、`FRONTEND_PORT`、`FRONTEND_DIR`、`DATABASE_URL`、`DATA_DIR`。
+- **端口联动**：改 `BACKEND_PORT` 必须同步 `frontend/vite.config.js` 的 `proxy['/api'].target`；改后端缓存 TTL 宜同步前端 `VITE_DASHBOARD_CACHE_MS`（见 `frontend/src/views/Dashboard.vue`）。
+- `config.py` 中的 Redis 变量当前未被使用，不要据此假设有 Redis 缓存层。
+- 不应提交：`.env`、`data/*`、`frontend/dist/`、`frontend/node_modules/`、`dist_exe/`、`backend/fixtures/mx_raw/*.json`、`.superpowers/`、`*.txt`（`requirements.txt` 除外）、`.local/`。
+
+## 架构概览
+
+- **两层数据通路**：结构化行情/财务/选股/自选/模拟交易 → `services` → akshare 主 + 妙想兜底；生成式分析 → `agents/langchain_runtime` → LangChain Agent（工具来自 `tool_registry`）。
+- **三处缓存**：`services/mx_timed_cache.py`（进程内 TTL，跨请求共享妙想/akshare 结果）、`services/stock_file_cache.py`（`data/stock_cache/` 每股票每数据集一个 JSON，当日免刷新，支持 grep 检索）、前端仪表盘 `localStorage`。
+- **单例与生命周期**：`main.py` 的 `lifespan` 依次注入事件循环引用、校验配置、`init_db()` 建表、后台线程预热仪表盘缓存。**新增 ORM 模型必须在 `main.py` 显式 import 一次**，否则不会建表。
+- **认证**：JWT 已接入（`api/auth.py`、`services/auth_service.py`、`dependencies/auth.py`），需要用户身份的接口用 `get_current_user` 依赖，业务表用 `current_user_id()` 转字符串 ID。service 层不得给 `user_id` 留 `= "default"` 缺省值（自选股、模拟交易曾因此全站共用同一份数据），拿不到用户 ID 应直接报错。`JWT_SECRET_KEY` 未配置时 `config.py` 自动生成随机密钥并落盘到同级 `.jwt_secret`（已 gitignore）；多实例/容器部署必须显式配置，否则各实例 token 互不认。
+- **前端托管**：当 `FRONTEND_DIR/index.html` 存在时后端挂载 `assets/` 并对非 `/api` 路径回退 SPA，`index.html` 带 `no-store` 头避免升级后引用过期 hash chunk。
+- **懒加载 LLM**：`llm_factory.py` 优先 DashScope 兼容通道，OpenAI-compatible 兜底；`middleware.handle_tool_errors` 包裹所有工具，`observability` 打印结构化 JSON 日志（便于排查 Agent 轮次与超时）。
+
+## 项目专属 Agent 说明
+
+- 改了 `agents/langchain_runtime/` 后，运行 `cd backend; python -m pytest -q` 覆盖 `test_langchain_runtime.py` / `test_agent_core_runtime.py`，再回报结果；不要把上面的既有失败当作自己引入的回归，也不要顺手改这些测试来“变绿”。
+- 新增工具的三步固定流程：实现 `tools/<name>.py`（导出 `xxx_query` 与 LangChain `xxx_tool`）→ 在 `tool_registry.py` 登记完整契约字段（含 `requires_env`、`fallback`、`examples`）→ 若属于通用聊天，加入 `general_chat_tools()`。
+- 新增接口：`api/<domain>.py` 建 router（prefix 不含 `/api/v1`）→ `main.py` 注册 `prefix="/api/v1"` → 业务写入 `services/`。不要直接在 `api/` 里写数据源调用。
+- 新增前端页面：`views/Xxx.vue` + `router/route-loaders.js` 增加 loader（并在 `ALL_ROUTE_LOADERS` 注册）+ `router/index.js` 添加路由，保持分包懒加载。
+- 数据源改动遵循“先缓存后远端”：读缓存 → 命中即返回 → 未命中再调 akshare/妙想 → 写回缓存，失败时明确降级并在响应里标注来源与是否过期。
+- 临时/中间产物写入 `.local/`（该目录不在 `.gitignore`，也不要提交），或在 `$env:PI_SCRATCH_DIR` 等会话临时目录；对话结束前清理测试用的临时文件。
+- 涉及架构或流程的重大改动，同步更新本文件与 `docs/` 下对应设计文档；不要新增与现状不符的历史叙述。
+- 不要在文档或代码里写入真实 API Key、账号密码或内网地址；妙想响应样本仅以脱敏 fixture 形式留在 `backend/fixtures/mx_raw/`。
