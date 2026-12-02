@@ -45,289 +45,325 @@
     </div>
 
     <!-- 分析内容（有股票代码时显示） -->
-    <template v-if="stockCode">
-      <!-- 股票头部信息 -->
-      <div class="stock-header">
-        <div class="header-info">
-          <h2>{{ stockName }} <span class="stock-code">{{ stockCode }}</span></h2>
-          <el-text type="info" v-if="profileData.company_name">
-            {{ profileData.company_name }}
+    <div v-if="stockCode" class="stock-layout">
+      <!-- 左侧毛玻璃导航：贴住浏览器左边，切换分析维度 -->
+      <nav class="tab-rail" aria-label="分析维度">
+        <button
+          v-for="tab in analysisTabs"
+          :key="tab.name"
+          type="button"
+          class="rail-item"
+          :class="{ 'is-active': activeTab === tab.name }"
+          @click="activeTab = tab.name"
+        >
+          {{ tab.label }}
+        </button>
+      </nav>
+
+      <el-card shadow="never" class="stock-main-card">
+        <!-- 股票头部信息 -->
+        <div class="stock-header">
+          <div class="header-info">
+            <h2>{{ stockName }} <span class="stock-code">{{ stockCode }}</span></h2>
+            <el-text type="info" v-if="profileData.company_name">
+              {{ profileData.company_name }}
+            </el-text>
+          </div>
+          <!-- `--` 等为「暂无数据」占位，不是股票名称；名称在左侧标题 -->
+          <div class="header-quote" v-if="showHeaderQuote">
+            <div class="quote-metric">
+              <span class="quote-label">现价</span>
+              <span class="quote-price">{{ quoteData.price }}</span>
+            </div>
+            <div class="quote-metric" v-if="quoteChangeDisplay.text">
+              <span class="quote-label">涨跌幅</span>
+              <span :class="['quote-change', quoteChangeDisplay.cls]">
+                {{ quoteChangeDisplay.text }}
+              </span>
+            </div>
+          </div>
+          <el-text v-else-if="stockCode && !quoteLoading" type="info" size="small">
+            暂无实时行情
           </el-text>
-        </div>
-        <!-- `--` 等为「暂无数据」占位，不是股票名称；名称在左侧标题 -->
-        <div class="header-quote" v-if="showHeaderQuote">
-          <div class="quote-price">{{ quoteData.price }}</div>
-          <div
-            v-if="quoteChangeDisplay.text"
-            :class="['quote-change', quoteChangeDisplay.cls]"
-          >
-            {{ quoteChangeDisplay.text }}
+          <div class="header-actions">
+            <el-button
+              type="warning"
+              plain
+              :loading="watchlistBtnLoading"
+              @click="handleAddCurrentToWatchlist"
+            >
+              <el-icon><Star /></el-icon>
+              加自选
+            </el-button>
+            <el-button plain @click="goChat">
+              <el-icon><ChatDotRound /></el-icon>
+              对话
+            </el-button>
+            <el-button @click="stockCode = ''; searchInput = ''">更换股票</el-button>
           </div>
         </div>
-        <el-text v-else-if="stockCode && !quoteLoading" type="info" size="small">
-          暂无实时行情
-        </el-text>
-        <div class="header-actions">
-          <el-button
-            type="warning"
-            plain
-            :loading="watchlistBtnLoading"
-            @click="handleAddCurrentToWatchlist"
+        <!-- 行情明细：与页头同卡，只有「行情图表」维度才展示 -->
+        <el-descriptions
+          v-if="quoteData.raw && activeTab === 'chart'"
+          :column="4"
+          border
+          class="quote-detail"
+        >
+          <el-descriptions-item
+            v-for="(val, key) in quoteExtracted"
+            :key="key"
+            :label="key"
           >
-            <el-icon><Star /></el-icon>
-            加自选
-          </el-button>
-          <el-button @click="stockCode = ''; searchInput = ''">更换股票</el-button>
-        </div>
-      </div>
-
-      <el-alert
-        v-if="qualityNotice"
-        :title="qualityNotice.title"
-        :description="qualityNotice.description"
-        :type="qualityNotice.type"
-        show-icon
-        :closable="false"
-        class="quality-alert"
-      />
-
-      <div v-if="qualityIssues.length" class="quality-issues-panel">
-        <div class="quality-issues-header">
-          <div>
-            <div class="quality-issues-title">最近数据质量问题</div>
-            <div class="quality-issues-subtitle">{{ stockCode }} · 最近 7 天</div>
-          </div>
-          <el-button
-            size="small"
-            text
-            :loading="qualityIssuesLoading"
-            @click="loadQualityIssues(analysisLoadSeq)"
-          >
-            刷新
-          </el-button>
-        </div>
-        <div class="quality-issues-list">
-          <div
-            v-for="item in qualityIssues"
-            :key="item.id || `${item.data_type}-${item.created_at}`"
-            class="quality-issue-item"
-          >
-            <div class="quality-issue-main">
-              <el-tag :type="qualityStatusTagType(item.status)" size="small">
-                {{ qualityStatusLabel(item.status) }}
-              </el-tag>
-              <span class="quality-issue-type">{{ qualityDataTypeLabel(item.data_type) }}</span>
-              <span class="quality-issue-score">{{ Number(item.quality_score || 0) }} 分</span>
-            </div>
-            <div class="quality-issue-desc">{{ qualityIssueDescription(item) }}</div>
-            <div class="quality-issue-meta">
-              {{ item.source || 'unknown' }} · {{ formatQualityIssueTime(item.created_at) }}
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 分析标签页 -->
-      <el-tabs v-model="activeTab" type="border-card" class="analysis-tabs">
-        <!-- lazy：仅首次进入该标签时才挂载内容，避免未选中的标签（如巴菲特）里的大按钮出现在布局最上方 -->
-        <!-- Tab 1: 行情图表（优先加载，与头部报价同源） -->
-        <el-tab-pane label="行情图表" name="chart" lazy>
-          <div v-loading="quoteLoading" class="chart-tab-body">
-            <div class="kline-toolbar">
-              <el-radio-group v-model="klineMode" size="small" @change="handleKlineModeChange">
-                <el-radio-button label="day">日K</el-radio-button>
-                <el-radio-button label="minute">分钟</el-radio-button>
-              </el-radio-group>
-              <el-radio-group
-                v-if="klineMode === 'minute'"
-                v-model="minutePeriod"
-                size="small"
-                @change="handleMinutePeriodChange"
-              >
-                <el-radio-button label="1">1分</el-radio-button>
-                <el-radio-button label="5">5分</el-radio-button>
-                <el-radio-button label="15">15分</el-radio-button>
-                <el-radio-button label="30">30分</el-radio-button>
-                <el-radio-button label="60">60分</el-radio-button>
-              </el-radio-group>
-            </div>
-            <div v-loading="klineLoading" class="chart-container">
-              <v-chart
-                v-if="hasChartData"
-                :option="chartOption"
-                autoresize
-                style="height: 460px;"
-              />
-              <el-empty v-else description="暂无K线数据（数据源可能限流），稍后重试" />
-            </div>
-            <!-- 行情数据明细 -->
-            <el-descriptions :column="4" border class="quote-detail" v-if="quoteData.raw">
-              <el-descriptions-item
-                v-for="(val, key) in quoteExtracted"
-                :key="key"
-                :label="key"
-              >
-                {{ val }}
-              </el-descriptions-item>
-            </el-descriptions>
-          </div>
-        </el-tab-pane>
-
-        <!-- Tab 2: 财务数据 -->
-        <el-tab-pane label="财务数据" name="financial" lazy>
-          <div v-loading="finLoading">
-            <!-- 财务指标卡片 -->
-            <el-row :gutter="16" v-if="finData.length > 0">
-              <el-col :span="6" v-for="item in finData" :key="item.label">
-                <el-card shadow="hover" class="fin-card">
-                  <div class="fin-label">{{ item.label }}</div>
-                  <div class="fin-value">{{ item.value }}</div>
-                </el-card>
-              </el-col>
-            </el-row>
-            <el-empty v-else-if="!finLoading" description="暂无财务数据" :image-size="60" />
-
-            <!-- 公司概况：宽表字段用描述列表网格展示，长文案占满一行 -->
-            <el-card shadow="hover" class="profile-card" v-if="profileData.entries?.length">
-              <template #header><span class="card-title">公司概况</span></template>
-              <el-descriptions
-                :column="2"
-                border
-                size="small"
-                class="profile-desc"
-              >
-                <el-descriptions-item
-                  v-for="(row, idx) in profileData.entries"
-                  :key="idx"
-                  :label="row.label"
-                  :span="row.span"
+            {{ val }}
+          </el-descriptions-item>
+        </el-descriptions>
+        <!-- 各维度内容：左侧导航在卡片外，隐藏 el-tabs 自带头部 -->
+        <el-tabs v-model="activeTab" class="analysis-tabs">
+          <!-- lazy：仅首次进入该标签时才挂载内容，避免未选中的标签（如巴菲特）里的大按钮出现在布局最上方 -->
+          <!-- Tab 1: 行情图表（优先加载，与头部报价同源） -->
+          <el-tab-pane label="行情图表" name="chart" lazy>
+            <div v-loading="quoteLoading" class="chart-tab-body">
+              <div class="kline-toolbar">
+                <el-radio-group v-model="klineMode" size="small" @change="handleKlineModeChange">
+                  <el-radio-button label="day">日K</el-radio-button>
+                  <el-radio-button label="minute">分钟</el-radio-button>
+                </el-radio-group>
+                <el-radio-group
+                  v-if="klineMode === 'minute'"
+                  v-model="minutePeriod"
+                  size="small"
+                  @change="handleMinutePeriodChange"
                 >
-                  <span class="profile-value">{{ row.value }}</span>
-                </el-descriptions-item>
-              </el-descriptions>
-            </el-card>
-
-            <!-- 十大股东 -->
-            <el-card shadow="hover" class="holders-card" v-if="holdersData.length > 0">
-              <template #header><span class="card-title">十大股东</span></template>
-              <el-table
-                :data="holdersData"
-                stripe
-                border
-                size="small"
-                class="holders-table"
-                style="width: 100%"
-              >
-                <el-table-column
-                  prop="name"
-                  label="股东名称"
-                  min-width="200"
-                  show-overflow-tooltip
-                />
-                <el-table-column
-                  v-if="holdersShowRatioColumn"
-                  prop="ratio"
-                  label="持股比例"
-                  width="120"
-                  align="right"
-                />
-                <el-table-column
-                  v-if="holdersShowSharesColumn"
-                  prop="shares"
-                  label="持股数量"
-                  min-width="140"
-                  align="right"
-                />
-              </el-table>
-            </el-card>
-          </div>
-        </el-tab-pane>
-
-        <!-- Tab 3: AI舆情分析 -->
-        <el-tab-pane label="AI舆情分析" name="sentiment" lazy>
-          <AIAnalysisPanel
-            :stockCode="stockCode"
-            :stockName="stockName"
-            apiEndpoint="/agent/sentiment/stream"
-            historyType="sentiment"
-            buttonLabel="AI舆情分析"
-            buttonType="warning"
-            buttonIcon="ChatLineSquare"
-            description="点击按钮，AI将自动搜索最新资讯并分析市场舆情，结果以流式输出"
-          />
-        </el-tab-pane>
-
-        <!-- Tab 4: AI数据分析 -->
-        <el-tab-pane label="AI数据分析" name="data_analysis" lazy>
-          <AIAnalysisPanel
-            :stockCode="stockCode"
-            :stockName="stockName"
-            apiEndpoint="/agent/data-analysis/stream"
-            historyType="data_analysis"
-            buttonLabel="AI数据分析"
-            buttonType="primary"
-            buttonIcon="TrendCharts"
-            description="点击按钮，AI将自动查询行情、财务数据并进行分析，结果以流式输出"
-          />
-        </el-tab-pane>
-
-        <!-- Tab 5: 巴菲特评估 -->
-        <el-tab-pane label="巴菲特评估" name="buffett" lazy>
-          <div class="buffett-section">
-            <div class="buffett-generate" v-if="!buffettStreaming && !buffettAiMarkdown.trim()">
-              <el-empty description="点击下方按钮开始巴菲特式价值投资评估" :image-size="72">
-                <el-button
-                  type="danger"
-                  size="large"
-                  :loading="buffettStreaming"
-                  @click="runBuffettAiReportStream"
-                >
-                  <el-icon><MagicStick /></el-icon> 生成巴菲特评估报告
-                </el-button>
-              </el-empty>
-            </div>
-
-            <div v-if="buffettStreaming && buffettStreamRaw" class="buffett-stream-wrap">
-              <div class="buffett-stream-label">正在生成（实时预览）</div>
-              <div class="buffett-stream-body buffett-template-body" v-html="buffettStreamHtml" />
-            </div>
-
-            <div v-if="buffettStreaming && !buffettStreamRaw" class="buffett-stream-wait">
-              <el-icon class="is-loading" :size="28"><Loading /></el-icon>
-              <span>正在准备数据并连接模型...</span>
-            </div>
-
-            <div v-if="buffettAiMarkdown.trim() && !buffettStreaming" class="buffett-ai-wrap">
-              <div class="buffett-ai-header">
-                <h3 class="buffett-title">巴菲特价值投资评估报告</h3>
-                <div class="buffett-ai-header-actions">
-                  <el-button size="small" @click="runBuffettAiReportStream" :loading="buffettStreaming">重新生成</el-button>
-                  <el-button size="small" type="primary" plain @click="downloadBuffettReport"><el-icon><Download /></el-icon>下载报告</el-button>
-                  <el-button text type="danger" @click="clearBuffettAiReport">清除</el-button>
-                </div>
+                  <el-radio-button label="1">1分</el-radio-button>
+                  <el-radio-button label="5">5分</el-radio-button>
+                  <el-radio-button label="15">15分</el-radio-button>
+                  <el-radio-button label="30">30分</el-radio-button>
+                  <el-radio-button label="60">60分</el-radio-button>
+                </el-radio-group>
               </div>
-              <div class="buffett-template-body buffett-ai-body" v-html="buffettAiReportHtml" />
+              <div v-loading="klineLoading" class="chart-container">
+                <v-chart
+                  v-if="hasChartData"
+                  :option="chartOption"
+                  autoresize
+                  style="height: 340px;"
+                />
+                <el-empty v-else description="暂无K线数据（数据源可能限流），稍后重试" />
+              </div>
+              <!-- 技术指标副图：MACD / KDJ / RSI 可切换 -->
+              <el-card shadow="hover" class="indicator-card">
+                <template #header>
+                  <div class="indicator-header">
+                    <el-radio-group v-model="indicatorTab" size="small">
+                      <el-radio-button label="macd">MACD</el-radio-button>
+                      <el-radio-button label="kdj">KDJ</el-radio-button>
+                      <el-radio-button label="rsi">RSI</el-radio-button>
+                    </el-radio-group>
+                    <span class="indicator-hint">{{ indicatorHint }}</span>
+                  </div>
+                </template>
+                <div v-loading="indicatorLoading" class="indicator-chart">
+                  <v-chart
+                    v-if="indicatorRows.length"
+                    :key="indicatorTab"
+                    :option="indicatorOption"
+                    autoresize
+                    style="height: 200px;"
+                  />
+                  <el-empty v-else description="暂无技术指标数据" :image-size="60" />
+                </div>
+              </el-card>
             </div>
+          </el-tab-pane>
 
-            <el-alert v-if="buffettAiError && !buffettStreaming" type="warning" :closable="false" show-icon :title="buffettAiError" class="buffett-error-alert" />
+          <!-- Tab 2: 财务数据 -->
+          <el-tab-pane label="财务数据" name="financial" lazy>
+            <div v-loading="finLoading">
+              <!-- 财务指标卡片 -->
+              <el-row :gutter="16" v-if="finData.length > 0">
+                <el-col :span="6" v-for="item in finData" :key="item.label">
+                  <el-card shadow="hover" class="fin-card">
+                    <div class="fin-label">{{ item.label }}</div>
+                    <div class="fin-value">{{ item.value }}</div>
+                  </el-card>
+                </el-col>
+              </el-row>
+              <el-empty v-else-if="!finLoading" description="暂无财务数据" :image-size="60" />
 
-            <div style="margin-top: 12px; text-align: right;">
-              <el-button size="small" @click="historyVisibleBuffett = true"><el-icon><Clock /></el-icon>历史记录</el-button>
+              <!-- 公司概况：宽表字段用描述列表网格展示，长文案占满一行 -->
+              <el-card shadow="hover" class="profile-card" v-if="profileData.entries?.length">
+                <template #header><span class="card-title">公司概况</span></template>
+                <el-descriptions
+                  :column="2"
+                  border
+                  size="small"
+                  class="profile-desc"
+                >
+                  <el-descriptions-item
+                    v-for="(row, idx) in profileData.entries"
+                    :key="idx"
+                    :label="row.label"
+                    :span="row.span"
+                  >
+                    <span class="profile-value">{{ row.value }}</span>
+                  </el-descriptions-item>
+                </el-descriptions>
+              </el-card>
+
+              <!-- 十大股东 -->
+              <el-card shadow="hover" class="holders-card" v-if="holdersData.length > 0">
+                <template #header><span class="card-title">十大股东</span></template>
+                <el-table
+                  :data="holdersData"
+                  stripe
+                  border
+                  size="small"
+                  class="holders-table"
+                  style="width: 100%"
+                >
+                  <el-table-column
+                    prop="name"
+                    label="股东名称"
+                    min-width="200"
+                    show-overflow-tooltip
+                  />
+                  <el-table-column
+                    v-if="holdersShowRatioColumn"
+                    prop="ratio"
+                    label="持股比例"
+                    width="120"
+                    align="right"
+                  />
+                  <el-table-column
+                    v-if="holdersShowSharesColumn"
+                    prop="shares"
+                    label="持股数量"
+                    min-width="140"
+                    align="right"
+                  />
+                </el-table>
+              </el-card>
             </div>
-            <HistoryDrawer v-model:visible="historyVisibleBuffett" type="buffett" />
+          </el-tab-pane>
+
+          <!-- Tab 3: AI舆情分析 -->
+          <el-tab-pane label="AI舆情分析" name="sentiment" lazy>
+            <AIAnalysisPanel
+              :stockCode="stockCode"
+              :stockName="stockName"
+              apiEndpoint="/agent/sentiment/stream"
+              historyType="sentiment"
+              buttonLabel="AI舆情分析"
+              buttonType="warning"
+              buttonIcon="ChatLineSquare"
+              description="点击按钮，AI将自动搜索最新资讯并分析市场舆情，结果以流式输出"
+            />
+          </el-tab-pane>
+
+          <!-- Tab 4: AI数据分析 -->
+          <el-tab-pane label="AI数据分析" name="data_analysis" lazy>
+            <AIAnalysisPanel
+              :stockCode="stockCode"
+              :stockName="stockName"
+              apiEndpoint="/agent/data-analysis/stream"
+              historyType="data_analysis"
+              buttonLabel="AI数据分析"
+              buttonType="primary"
+              buttonIcon="TrendCharts"
+              description="点击按钮，AI将自动查询行情、财务数据并进行分析，结果以流式输出"
+            />
+          </el-tab-pane>
+
+          <!-- Tab 5: 巴菲特评估 -->
+          <el-tab-pane label="巴菲特评估" name="buffett" lazy>
+            <div class="buffett-section">
+              <div class="buffett-generate" v-if="!buffettStreaming && !buffettAiMarkdown.trim()">
+                <el-empty description="点击下方按钮开始巴菲特式价值投资评估" :image-size="72">
+                  <el-button
+                    type="danger"
+                    size="large"
+                    :loading="buffettStreaming"
+                    @click="runBuffettAiReportStream"
+                  >
+                    <el-icon><MagicStick /></el-icon> 生成巴菲特评估报告
+                  </el-button>
+                </el-empty>
+              </div>
+
+              <div v-if="buffettStreaming && buffettStreamRaw" class="buffett-stream-wrap">
+                <div class="buffett-stream-label">正在生成（实时预览）</div>
+                <div class="buffett-stream-body buffett-template-body" v-html="buffettStreamHtml" />
+              </div>
+
+              <div v-if="buffettStreaming && !buffettStreamRaw" class="buffett-stream-wait">
+                <el-icon class="is-loading" :size="28"><Loading /></el-icon>
+                <span>正在准备数据并连接模型...</span>
+              </div>
+
+              <div v-if="buffettAiMarkdown.trim() && !buffettStreaming" class="buffett-ai-wrap">
+                <div class="buffett-ai-header">
+                  <h3 class="buffett-title">巴菲特价值投资评估报告</h3>
+                  <div class="buffett-ai-header-actions">
+                    <el-button size="small" @click="runBuffettAiReportStream" :loading="buffettStreaming">重新生成</el-button>
+                    <el-button size="small" type="primary" plain @click="downloadBuffettReport"><el-icon><Download /></el-icon>下载报告</el-button>
+                    <el-button text type="danger" @click="clearBuffettAiReport">清除</el-button>
+                  </div>
+                </div>
+                <div class="buffett-template-body buffett-ai-body" v-html="buffettAiReportHtml" />
+              </div>
+
+              <el-alert v-if="buffettAiError && !buffettStreaming" type="warning" :closable="false" show-icon :title="buffettAiError" class="buffett-error-alert" />
+
+              <div style="margin-top: 12px; text-align: right;">
+                <el-button size="small" @click="historyVisibleBuffett = true"><el-icon><Clock /></el-icon>历史记录</el-button>
+              </div>
+              <HistoryDrawer v-model:visible="historyVisibleBuffett" type="buffett" />
+            </div>
+          </el-tab-pane>
+
+        </el-tabs>
+
+        <!-- 数据质量问题只在分析类维度展示：固定在卡片底部，不改变卡片与竖栏高度 -->
+        <div
+          v-if="qualityIssues.length && ['sentiment', 'data_analysis'].includes(activeTab)"
+          class="quality-issues-panel"
+        >
+          <div class="quality-issues-header">
+            <div>
+              <div class="quality-issues-title">最近数据质量问题</div>
+              <div class="quality-issues-subtitle">{{ stockCode }} · 最近 7 天</div>
+            </div>
+            <el-button
+              size="small"
+              text
+              :loading="qualityIssuesLoading"
+              @click="loadQualityIssues(analysisLoadSeq)"
+            >
+              刷新
+            </el-button>
           </div>
-        </el-tab-pane>
-
-        <!-- Tab 6: AI对话助手 -->
-        <el-tab-pane label="AI对话助手" name="chat" lazy>
-          <ChatAssistant
-            :stockCode="stockCode"
-            :stockName="stockName"
-            :chat-visible="activeTab === 'chat'"
-          />
-        </el-tab-pane>
-      </el-tabs>
-    </template>
+          <div class="quality-issues-list">
+            <div
+              v-for="item in qualityIssues"
+              :key="item.id || `${item.data_type}-${item.created_at}`"
+              class="quality-issue-item"
+            >
+              <div class="quality-issue-main">
+                <el-tag :type="qualityStatusTagType(item.status)" size="small">
+                  {{ qualityStatusLabel(item.status) }}
+                </el-tag>
+                <span class="quality-issue-type">{{ qualityDataTypeLabel(item.data_type) }}</span>
+                <span class="quality-issue-score">{{ Number(item.quality_score || 0) }} 分</span>
+              </div>
+              <div class="quality-issue-desc">{{ qualityIssueDescription(item) }}</div>
+              <div class="quality-issue-meta">
+                {{ item.source || 'unknown' }} · {{ formatQualityIssueTime(item.created_at) }}
+              </div>
+            </div>
+          </div>
+        </div>
+      </el-card>
+    </div>
   </div>
 </template>
 
@@ -345,10 +381,9 @@ export default { name: 'StockAnalysis' }
 import { ref, computed, watch, onMounted, onActivated } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Star, MagicStick, Download } from '@element-plus/icons-vue'
+import { Star, MagicStick, Download, ChatDotRound } from '@element-plus/icons-vue'
 import api, { fetchWithRetry } from '@/api'
 import AIAnalysisPanel from '@/components/AIAnalysisPanel.vue'
-import ChatAssistant from '@/components/ChatAssistant.vue'
 import HistoryDrawer from '@/components/HistoryDrawer.vue'
 import { addStockToWatchlist } from '@/utils/watchlist'
 import { renderMarkdown } from '@/utils/markdown'
@@ -363,7 +398,6 @@ import {
   GridComponent,
   TooltipComponent,
   LegendComponent,
-  DataZoomComponent,
   TitleComponent,
   ToolboxComponent,
   MarkLineComponent,
@@ -378,7 +412,6 @@ use([
   GridComponent,
   TooltipComponent,
   LegendComponent,
-  DataZoomComponent,
   TitleComponent,
   ToolboxComponent,
   MarkLineComponent,
@@ -410,10 +443,26 @@ const loading = ref(false)
 const quoteLoading = ref(false)
 const activeTab = ref('chart')
 
+/** 左侧导航项：name 与下方 el-tab-pane 一一对应（对话已独立为页头跳转按钮） */
+const analysisTabs = [
+  { name: 'chart', label: '行情图表' },
+  { name: 'financial', label: '财务数据' },
+  { name: 'sentiment', label: 'AI舆情分析' },
+  { name: 'data_analysis', label: 'AI数据分析' },
+  { name: 'buffett', label: '巴菲特评估' },
+]
+
+/** 携带当前标的跳转通用聊天，聊天页据此展示并绑定该股票 */
+function goChat() {
+  router.push({
+    path: '/chat',
+    query: { code: stockCode.value, name: stockName.value },
+  })
+}
+
 // 行情数据
 const quoteData = ref({ price: null, change: null, raw: null })
 const quoteExtracted = ref({})
-const qualityItems = ref([])
 const qualityIssues = ref([])
 const qualityIssuesLoading = ref(false)
 
@@ -422,6 +471,12 @@ const klineMode = ref('day')
 const minutePeriod = ref('1')
 const klineRows = ref([])
 const klineLoading = ref(false)
+
+// 技术指标副图：indicatorTab=macd/kdj/rsi，indicatorRows 来自 /market/indicators
+const indicatorTab = ref('macd')
+const indicatorRows = ref([])
+const indicatorKlines = ref([])
+const indicatorLoading = ref(false)
 
 // 财务数据
 const finData = ref([])
@@ -501,25 +556,6 @@ function parseChangeForDisplay(val) {
 const quoteChangeDisplay = computed(() => {
   const { text, cls } = parseChangeForDisplay(quoteData.value.change)
   return { text, cls }
-})
-
-const qualityNotice = computed(() => {
-  const items = qualityItems.value.filter(Boolean)
-  if (!items.length) return null
-  const avg = Math.round(items.reduce((sum, item) => sum + Number(item.quality_score || 0), 0) / items.length)
-  const warnings = [...new Set(items.flatMap((item) => item.warnings || []))].slice(0, 3)
-  if (avg >= 85 && warnings.length === 0) {
-    return {
-      type: 'success',
-      title: `数据质量 ${avg} 分`,
-      description: '当前行情与基础资料未发现明显异常。',
-    }
-  }
-  return {
-    type: avg >= 60 ? 'warning' : 'error',
-    title: `数据质量 ${avg} 分`,
-    description: warnings.length ? warnings.join('；') : '部分数据质量较低，请谨慎参考。',
-  }
 })
 
 function qualityStatusLabel(status) {
@@ -654,13 +690,52 @@ function formatKlineAxisLabel(value, isDay) {
 }
 
 /** K 线主图：上蜡烛图 + 下成交量（双 grid 共享类目轴） */
+/**
+ * 主图叠加：MA5 / MA10 / MA20 与 BOLL 上中下轨。
+ * 主图与指标同源同长度（日K 走 /market/indicators?days=30，分钟走 /market/minute），
+ * 这里仍按日期对齐并给缺失值 null，切周期时不会错位。
+ */
+function buildOverlaySeries(categories) {
+  const rows = indicatorRows.value
+  if (!Array.isArray(rows) || rows.length === 0) return []
+
+  const byDate = new Map(rows.map((row) => [String(row['日期'] ?? ''), row]))
+  const pick = (field) =>
+    categories.map((day) => {
+      const row = byDate.get(String(day))
+      const value = row ? row[field] : null
+      return Number.isFinite(value) ? value : null
+    })
+
+  const line = (name, field, color, lineStyle) => ({
+    name,
+    type: 'line',
+    data: pick(field),
+    smooth: true,
+    showSymbol: false,
+    lineStyle: lineStyle || { width: 1, color },
+    itemStyle: { color },
+    z: 3,
+  })
+
+  return [
+    line('MA5', 'ma5', '#f0b90b'),
+    line('MA10', 'ma10', '#2f9bf0'),
+    line('MA20', 'ma20', '#b06bf0'),
+    line('BOLL上轨', 'boll_up', '#8b949e', { width: 1, color: '#8b949e', type: 'dashed' }),
+    line('BOLL中轨', 'boll_mid', '#5a6672', { width: 1, color: '#5a6672', type: 'dotted' }),
+    line('BOLL下轨', 'boll_low', '#8b949e', { width: 1, color: '#8b949e', type: 'dashed' }),
+  ]
+}
+
+
 function buildKlineOption() {
   const { categories, candles, volumes } = klineChartData.value
   const isDay = klineMode.value === 'day'
   const mainLabel = isDay ? '日K' : `${minutePeriod.value}分钟`
   return {
     animation: false,
-    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' } },
+    tooltip: { trigger: 'axis', axisPointer: { type: 'cross' }, confine: true },
     axisPointer: { link: [{ xAxisIndex: 'all' }] },
     title: {
       text: `${stockName.value || stockCode.value} ${mainLabel}K线`,
@@ -670,7 +745,6 @@ function buildKlineOption() {
     },
     toolbox: {
       feature: {
-        dataZoom: { yAxisIndex: 'none' },
         restore: {},
         saveAsImage: {},
       },
@@ -720,10 +794,6 @@ function buildKlineOption() {
         splitLine: { show: false },
       },
     ],
-    dataZoom: [
-      { type: 'inside', xAxisIndex: [0, 1], start: 60, end: 100 },
-      { type: 'slider', xAxisIndex: [0, 1], bottom: 6, height: 18, start: 60, end: 100 },
-    ],
     series: [
       {
         name: 'K线',
@@ -743,6 +813,8 @@ function buildKlineOption() {
         yAxisIndex: 1,
         data: volumes,
       },
+      // 均线与布林带（仅日K；分钟模式不叠加）
+      ...buildOverlaySeries(categories),
     ],
   }
 }
@@ -752,7 +824,7 @@ function buildQuoteSnapshotOption() {
   const seriesData = quotePriceArray.value
   const yBounds = chartYAxisBoundsFromSeries(seriesData)
   return {
-    tooltip: { trigger: 'axis' },
+    tooltip: { trigger: 'axis', confine: true },
     grid: { left: 8, right: 16, top: 56, bottom: 40, containLabel: true },
     title: {
       text: stockCode.value ? `${stockName.value || stockCode.value} 当日价位快照` : '',
@@ -762,7 +834,6 @@ function buildQuoteSnapshotOption() {
     },
     toolbox: {
       feature: {
-        dataZoom: { yAxisIndex: 'none' },
         restore: {},
         saveAsImage: {},
       },
@@ -777,7 +848,6 @@ function buildQuoteSnapshotOption() {
       scale: true,
       ...yBounds,
     },
-    dataZoom: [{ type: 'inside', start: 0, end: 100 }],
     series: [
       {
         name: '价格',
@@ -825,6 +895,121 @@ const chartOption = computed(() => {
   if (klineChartData.value.candles.length > 0) return buildKlineOption()
   if (hasQuoteSnapshot.value) return buildQuoteSnapshotOption()
   return buildEmptyChartOption()
+})
+
+// =========================================================================
+// 技术指标副图（MACD / KDJ / RSI）
+// =========================================================================
+
+/** 指标数值转 number：null/NaN 统一返回 null，让 ECharts 断线而不是画成 0 */
+function toIndicatorNumber(value) {
+  if (value == null || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+/** 横轴类目取 indicators 的日期，与 klines 一一对应 */
+const indicatorCategories = computed(() =>
+  indicatorRows.value.map((row) => String(row['日期'] ?? '')),
+)
+
+/** 轴标签只显示 MM-DD，完整日期留给 tooltip */
+function formatIndicatorAxisLabel(value) {
+  const s = String(value ?? '')
+  // 日线只显示 MM-DD；分钟线时间段集中在同一天，必须显示 HH:MM 才能区分
+  if (klineMode.value !== 'day') {
+    const match = s.match(/(\d{2}:\d{2})/)
+    if (match) return match[1]
+  }
+  return s.length >= 10 ? s.slice(5) : s
+}
+
+const indicatorHint = computed(() => {
+  const n = indicatorRows.value.length
+  const scope =
+    klineMode.value === 'day' ? '日线（前复权）' : `${minutePeriod.value} 分钟`
+  return n ? `近 ${n} 根 · ${scope}` : scope
+})
+
+/** 单条指标折线：无数据点保持 null，避免误连成 0 */
+function buildIndicatorLine(name, key) {
+  return {
+    name,
+    type: 'line',
+    showSymbol: false,
+    connectNulls: false,
+    lineStyle: { width: 1.2 },
+    data: indicatorRows.value.map((row) => toIndicatorNumber(row[key])),
+  }
+}
+
+const indicatorOption = computed(() => {
+  const base = {
+    animation: false,
+    tooltip: { trigger: 'axis', confine: true },
+    grid: { left: 8, right: 16, top: 30, bottom: 6, containLabel: true },
+    xAxis: {
+      type: 'category',
+      data: indicatorCategories.value,
+      boundaryGap: true,
+      splitLine: { show: false },
+      axisLabel: { formatter: (value) => formatIndicatorAxisLabel(value) },
+    },
+    legend: { top: 0, itemHeight: 8, itemWidth: 12, textStyle: { fontSize: 11 } },
+  }
+
+  if (indicatorTab.value === 'kdj') {
+    // J 值会冲出 0~100，y 轴不设 min/max，交由 scale 自适应
+    return {
+      ...base,
+      legend: { ...base.legend, data: ['K', 'D', 'J'] },
+      yAxis: { type: 'value', scale: true, splitLine: { show: false } },
+      series: [
+        buildIndicatorLine('K', 'k'),
+        buildIndicatorLine('D', 'd'),
+        buildIndicatorLine('J', 'j'),
+      ],
+    }
+  }
+
+  if (indicatorTab.value === 'rsi') {
+    const rsi6 = buildIndicatorLine('RSI6', 'rsi6')
+    rsi6.markLine = {
+      silent: true,
+      symbol: 'none',
+      label: { show: false },
+      lineStyle: { type: 'dashed', opacity: 0.35 },
+      data: [{ yAxis: 20 }, { yAxis: 50 }, { yAxis: 80 }],
+    }
+    return {
+      ...base,
+      legend: { ...base.legend, data: ['RSI6', 'RSI12', 'RSI24'] },
+      yAxis: {
+        type: 'value',
+        min: 0,
+        max: 100,
+        splitLine: { show: false },
+        axisLabel: { formatter: (value) => Number(value).toFixed(0) },
+      },
+      series: [rsi6, buildIndicatorLine('RSI12', 'rsi12'), buildIndicatorLine('RSI24', 'rsi24')],
+    }
+  }
+
+  // MACD：柱状 + DIF/DEA 共用同一 y 轴，红涨绿跌
+  const macdBars = indicatorRows.value.map((row) => {
+    const v = toIndicatorNumber(row.macd)
+    return { value: v, itemStyle: { color: (v ?? 0) >= 0 ? '#f6465d' : '#0ecb81' } }
+  })
+  return {
+    ...base,
+    legend: { ...base.legend, data: ['DIF', 'DEA', 'MACD'] },
+    yAxis: { type: 'value', scale: true, splitLine: { show: false } },
+    series: [
+      buildIndicatorLine('DIF', 'dif'),
+      buildIndicatorLine('DEA', 'dea'),
+      { name: 'MACD', type: 'bar', barMaxWidth: 8, data: macdBars },
+    ],
+  }
 })
 
 const quotePriceArray = computed(() => {
@@ -1229,7 +1414,6 @@ async function loadQualityIssues(seq = analysisLoadSeq) {
 /** 将行情接口结果写入头部与图表依赖的状态 */
 function applyQuotePayload(quoteRes) {
   if (quoteRes?.success) {
-    qualityItems.value = [quoteRes.quality].filter(Boolean)
     const dict = parseTableToDict(quoteRes)
     const priceRaw =
       dict['最新价'] ?? dict['现价'] ?? dict['收盘价'] ?? dict['最新'] ?? null
@@ -1245,7 +1429,6 @@ function applyQuotePayload(quoteRes) {
   } else {
     quoteData.value = { price: null, change: null, raw: null }
     quoteExtracted.value = {}
-    qualityItems.value = []
   }
 }
 
@@ -1269,13 +1452,6 @@ async function loadSecondaryAnalysis(seq) {
     } else {
       finData.value = []
     }
-    qualityItems.value = [
-      quoteData.value.raw?.quality,
-      finRes?.quality,
-      profileRes?.quality,
-      holdersRes?.quality,
-    ].filter(Boolean)
-
     if (profileRes?.success) {
       profileData.value = parseProfileData(profileRes)
     } else {
@@ -1305,22 +1481,34 @@ let klineLoadSeq = 0
 async function loadKlineData(seq = analysisLoadSeq) {
   if (!stockCode.value || seq !== analysisLoadSeq) return
   const mySeq = ++klineLoadSeq
+  const isDay = klineMode.value === 'day'
   klineLoading.value = true
+  indicatorLoading.value = true
   try {
-    const res =
-      klineMode.value === 'day'
-        ? await api.get(`/market/history/${stockCode.value}`, { params: { adjust: 'qfq' } })
-        : await api.get(`/market/minute/${stockCode.value}`, {
-            params: { period: minutePeriod.value, days: 1 },
-          })
+    // 日K 走指标接口：一次拿回 klines + indicators，主图与副图天然对齐且都保持 30 根
+    // 分钟走分钟接口：同样带回 indicators，切周期时副图跟着换
+    const res = isDay
+      ? await api.get(`/market/indicators/${stockCode.value}`, { params: { days: 30 } })
+      : await api.get(`/market/minute/${stockCode.value}`, {
+          params: { period: minutePeriod.value, days: 1 },
+        })
     const data = unwrapData(res)
     if (mySeq !== klineLoadSeq || seq !== analysisLoadSeq) return
-    klineRows.value = normalizeKlineRows(data?.tables?.[0])
+    klineRows.value = isDay ? data?.klines || [] : normalizeKlineRows(data?.tables?.[0])
+    indicatorRows.value = Array.isArray(data?.indicators) ? data.indicators : []
+    indicatorKlines.value = isDay ? data?.klines || [] : []
   } catch (e) {
-    if (mySeq === klineLoadSeq) klineRows.value = []
-    console.warn('[K线] 加载失败', e)
+    if (mySeq === klineLoadSeq) {
+      klineRows.value = []
+      indicatorRows.value = []
+      indicatorKlines.value = []
+    }
+    console.warn('[K线/指标] 加载失败', e)
   } finally {
-    if (mySeq === klineLoadSeq) klineLoading.value = false
+    if (mySeq === klineLoadSeq) {
+      klineLoading.value = false
+      indicatorLoading.value = false
+    }
   }
 }
 
@@ -1345,13 +1533,14 @@ async function loadAllData() {
   // 切换代码时清空展示数据，避免图表/报价短暂停留在上一只股票
   quoteData.value = { price: null, change: null, raw: null }
   quoteExtracted.value = {}
-  qualityItems.value = []
   qualityIssues.value = []
   qualityIssuesLoading.value = false
   profileData.value = { company_name: '', entries: [] }
   holdersData.value = []
   finData.value = []
   klineRows.value = []
+  indicatorRows.value = []
+  indicatorKlines.value = []
   buffettAiMarkdown.value = ''
   buffettStreamRaw.value = ''
   buffettAiError.value = ''
@@ -1597,8 +1786,8 @@ onActivated(loadFromRoute)
 
 <style scoped>
 .analysis-page {
-  max-width: 1400px;
-  margin: 0 auto;
+  max-width: none;
+  margin: 0;
 }
 
 /* 搜索区域 */
@@ -1610,7 +1799,7 @@ onActivated(loadFromRoute)
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.06);
 }
 .search-section h2 {
   color: var(--text-main);
@@ -1648,18 +1837,94 @@ onActivated(loadFromRoute)
   opacity: 0.8;
 }
 
-/* 股票头部 */
+/* 页头 + 行情明细 + 各维度内容：合成一张卡片 */
+.stock-main-card {
+  margin-bottom: 0;
+  border-color: var(--line);
+  border-radius: var(--radius);
+  /* 卡片填满网格行，内部再分成 页头 / 明细 / 可滚动内容 三段 */
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.stock-main-card :deep(.el-card__body) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 12px 16px 18px;
+}
+
+/* 页面骨架：最左侧常驻毛玻璃导航 + 右侧卡片列。
+   高度锁定视口（顶栏 64px + .app-main 上下内边距 24px×2），
+   滚动只发生在每个维度自己的内容区。 */
+.stock-layout {
+  display: grid;
+  grid-template-columns: 148px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  column-gap: 16px;
+  row-gap: 16px;
+  align-items: stretch;
+  /* 顶栏 64px + .app-main 上下内边距 24px×2，再留 2px 兜底避免出现 1px 页面滚动条 */
+  height: calc(100vh - 114px);
+  min-height: 460px;
+  /* 抵消 .app-main 的 24px 内边距，让导航贴住浏览器左边 */
+  margin-left: -24px;
+}
+.stock-main-card {
+  grid-column: 2;
+}
+.tab-rail {
+  grid-column: 1;
+  grid-row: 1 / -1;
+  /* 高度贴合内容（5 个导航项），不再被拉伸到与卡片等高 */
+  align-self: start;
+  height: fit-content;
+  position: sticky;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 10px;
+  border: 1px solid var(--line);
+  border-left: 0;
+  border-radius: 0 16px 16px 0;
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.07);
+}
+.rail-item {
+  height: 38px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+  color: var(--text-regular);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.rail-item:hover {
+  background: rgba(15, 23, 42, 0.04);
+  color: var(--text-main);
+}
+.rail-item.is-active {
+  background: #ffffff;
+  color: var(--brand);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
+/* 股票头部（卡片内，底部用分隔线与标签页区分） */
 .stock-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 18px 20px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  margin-bottom: 16px;
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3);
+  /* 与下方行情明细/维度内容留白，避免贴边 */
+  padding-bottom: 16px;
 }
 .header-actions {
   display: flex;
@@ -1681,37 +1946,50 @@ onActivated(loadFromRoute)
   margin-left: 8px;
 }
 .header-quote {
-  text-align: center;
-  min-width: 118px;
-  padding: 6px 12px;
+  display: flex;
+  align-items: flex-end;
+  gap: 20px;
+  min-width: 132px;
+  padding: 8px 14px;
   background: var(--surface-muted);
   border: 1px solid var(--line-soft);
   border-radius: 10px;
 }
+/* 现价 / 涨跌幅：标签在上、数值在下，两个数字各自独立可读 */
+.quote-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.quote-label {
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--text-muted);
+}
 .quote-price {
-  font-size: 28px;
+  font-size: 24px;
   font-weight: 700;
+  line-height: 1.15;
   color: var(--text-main);
   font-family: 'DIN', 'Helvetica Neue', monospace;
 }
 .quote-change {
   font-size: 16px;
   font-weight: 600;
+  line-height: 1.2;
 }
 .quote-change.up { color: var(--success); }
 .quote-change.down { color: var(--danger); }
-
-.quality-alert {
-  margin-bottom: 16px;
-}
-
 .quality-issues-panel {
-  margin-bottom: 16px;
+  flex: 0 0 auto;
+  margin-top: 12px;
+  max-height: 190px;
+  overflow-y: auto;
   padding: 14px 16px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
 }
 .quality-issues-header {
   display: flex;
@@ -1772,21 +2050,34 @@ onActivated(loadFromRoute)
   color: var(--text-muted);
 }
 
-/* 标签页 */
+/* 各维度内容：导航已在卡片外，隐藏 el-tabs 自带头部，内容直接铺在页头卡片里 */
+.analysis-tabs :deep(.el-tabs__header) {
+  display: none;
+}
+/* 标签页内容区：各维度内部独立滚动，页面整体不再滚 */
 .analysis-tabs {
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.3);
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
 }
 .analysis-tabs :deep(.el-tabs__content) {
-  padding: 18px;
+  flex: 1;
+  min-height: 0;
+  padding: 0 6px 0 0;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
-/* K 线切换工具条 */
+/* K 线切换工具条：与上方行情明细用分隔线 + 间距区分 */
 .kline-toolbar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 10px;
-  margin-bottom: 10px;
+  margin: 14px 0 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
 }
 
 /* 图表：保证宽度参与布局，避免左侧画布被父级 clip */
@@ -1804,7 +2095,30 @@ onActivated(loadFromRoute)
   overflow: visible;
 }
 .quote-detail {
+  /* 与页头同卡：上方留出与报价行的间距，下方由卡片内边距收口 */
+  margin: 14px 0 0;
+}
+
+/* 技术指标副图（MACD / KDJ / RSI） */
+.indicator-card {
   margin-top: 16px;
+}
+.indicator-card :deep(.el-card__header) {
+  padding: 10px 14px;
+}
+.indicator-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.indicator-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.indicator-chart {
+  min-height: 240px;
 }
 
 /* 财务卡片 */
@@ -2130,8 +2444,20 @@ onActivated(loadFromRoute)
     padding: 30px 16px;
   }
 
-  .analysis-tabs :deep(.el-tabs__content) {
-    padding: 14px;
+  /* 窄屏下左侧导航收窄、字号略小 */
+  .stock-layout {
+    grid-template-columns: 116px minmax(0, 1fr);
+    column-gap: 10px;
+  }
+
+  .tab-rail {
+    padding: 8px 6px;
+  }
+
+  .rail-item {
+    height: 34px;
+    padding: 0 10px;
+    font-size: 12px;
   }
 }
 </style>

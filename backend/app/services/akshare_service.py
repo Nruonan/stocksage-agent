@@ -1203,3 +1203,97 @@ def index_rows_for(names: list[str]) -> list[dict]:
         if row is not None:
             out.append({"name": label, "row": row})
     return out
+
+
+# 首页行情图只展示顶部四个指数：名称 -> 新浪指数代码
+INDEX_CHART_SYMBOLS = {
+    "上证指数": "sh000001",
+    "深证成指": "sz399001",
+    "创业板指": "sz399006",
+    "沪深300": "sh000300",
+}
+
+
+def _index_chart_symbol(name: str) -> str:
+    label = (name or "").strip()
+    symbol = INDEX_CHART_SYMBOLS.get(label)
+    if symbol is None:
+        raise AkshareError(
+            f"不支持的指数「{label}」，仅支持 {'/'.join(INDEX_CHART_SYMBOLS)}",
+            kind="not_found",
+            source="index_zh_daily_sina",
+        )
+    return symbol
+
+
+def index_daily(name: str, days: int = 30) -> list[dict]:
+    """指数日线（新浪 index_zh_daily_sina，1h 缓存），返回前端已识别的中文列。"""
+    symbol = _index_chart_symbol(name)
+    rows = _cache_get("index_daily", symbol, TTL_HIST)
+    if rows is None:
+        import akshare as ak
+
+        raw = _records(
+            _call("default", "index_zh_daily_sina", ak.index_zh_daily_sina, symbol=symbol, retries=0)
+        )
+        rows = [
+            {
+                "日期": str(row.get("date") or ""),
+                "开盘": _num(row.get("open")),
+                "收盘": _num(row.get("close")),
+                "最高": _num(row.get("high")),
+                "最低": _num(row.get("low")),
+                "成交量": _num(row.get("volume")),
+            }
+            for row in raw
+        ]
+        rows = [row for row in rows if row["日期"]]
+        if not rows:
+            raise AkshareError(f"{name} 日线返回空数据", kind="parse", source="index_zh_daily_sina")
+        _cache_set("index_daily", symbol, rows)
+    return rows[-max(1, days) :]
+
+
+def index_minute(name: str, period: str = "1", days: int = 1) -> list[dict]:
+    """指数分钟线（新浪 stock_zh_a_hist_min_sina，10min 缓存），按交易日截取尾部。"""
+    symbol = _index_chart_symbol(name)
+    if period not in ("1", "5", "15", "30", "60"):
+        raise AkshareError(
+            f"不支持的分钟周期 {period}（可选 1/5/15/30/60）",
+            kind="not_found",
+            source="stock_zh_a_hist_min_sina",
+        )
+    cache_key = f"{symbol}:{period}"
+    rows = _cache_get("index_min", cache_key, TTL_MIN)
+    if rows is None:
+        import akshare as ak
+
+        raw = _records(
+            _call(
+                "default",
+                "stock_zh_a_hist_min_sina",
+                ak.stock_zh_a_hist_min_sina,
+                symbol=symbol,
+                period=period,
+                retries=0,
+            )
+        )
+        rows = [
+            {
+                "时间": str(row.get("day") or ""),
+                "开盘": _num(row.get("open")),
+                "收盘": _num(row.get("close")),
+                "最高": _num(row.get("high")),
+                "最低": _num(row.get("low")),
+                "成交量": _num(row.get("volume")),
+            }
+            for row in raw
+        ]
+        rows = [row for row in rows if row["时间"]]
+        if not rows:
+            raise AkshareError(
+                f"{name} 分钟线返回空数据", kind="parse", source="stock_zh_a_hist_min_sina"
+            )
+        _cache_set("index_min", cache_key, rows)
+    bars_per_day = max(1, 240 // int(period))
+    return rows[-bars_per_day * max(1, days) :]

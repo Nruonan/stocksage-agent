@@ -31,7 +31,7 @@ from app.services.quality_service import attach_financial_quality
 from app.utils.mx_fixture import try_load_raw_fixture
 from app.utils.mx_quota import MX_QUOTA_HINT, is_mx_quota_exhausted, quota_exhausted_no_cache_message
 from app.utils.units import humanize_amount_row
-from app.services import akshare_service
+from app.services import akshare_service, indicator_service
 
 # 仪表盘指数卡片：从 mx tables 中解析列名（妙想返回的表头差异较大）
 _PRICE_HDR = re.compile(
@@ -816,6 +816,7 @@ def get_stock_minute(code: str, period: str = "1", days: int = 1) -> dict:
     except akshare_service.AkshareError as exc:
         return _ak_error(f"{code} 分钟线", str(exc))
 
+    series = indicator_service.compute_indicators(rows)
     payload = _ak_payload(
         f"{code} 分钟线（akshare: stock_zh_a_hist_min_em period={period}）",
         "akshare:minute",
@@ -823,7 +824,44 @@ def get_stock_minute(code: str, period: str = "1", days: int = 1) -> dict:
         rows,
         "分钟线",
     )
+    # 分钟线也带技术指标，供主图叠加均线/布林与下方 MACD/KDJ/RSI 使用
+    payload["indicators"] = series
     return _finalize(payload, data_type="minute", identifier=code)
+
+
+def get_index_history(name: str, days: int = 30) -> dict:
+    """指数日线（首页行情图只开放顶部四个指数）"""
+    hold = max(1, min(int(days or 30), 120))
+    try:
+        rows = akshare_service.index_daily(name, hold)
+    except akshare_service.AkshareError as exc:
+        return _ak_error(f"{name} 指数日线", str(exc))
+
+    payload = _ak_payload(
+        f"{name} 近 {hold} 个交易日（akshare: index_zh_daily_sina）",
+        "akshare:index_history",
+        list(rows[0].keys()),
+        rows,
+        "历史行情",
+    )
+    return _finalize(payload, data_type="index_history", identifier=name, record=False)
+
+
+def get_index_minute(name: str, period: str = "1", days: int = 1) -> dict:
+    """指数分钟线（首页行情图只开放顶部四个指数）"""
+    try:
+        rows = akshare_service.index_minute(name, period, days)
+    except akshare_service.AkshareError as exc:
+        return _ak_error(f"{name} 指数分钟线", str(exc))
+
+    payload = _ak_payload(
+        f"{name} {period} 分钟线（akshare: stock_zh_a_hist_min_sina）",
+        "akshare:index_minute",
+        list(rows[0].keys()),
+        rows,
+        "分钟线",
+    )
+    return _finalize(payload, data_type="index_minute", identifier=name, record=False)
 
 
 def get_index_quotes(names: list[str]) -> dict:
@@ -863,5 +901,60 @@ def get_index_quotes(names: list[str]) -> dict:
         quota_exhausted=False,
         channel="akshare:index",
         source="akshare:index",
+    )
+    return payload
+
+
+def get_stock_indicators(code: str, days: int = 60) -> dict:
+    """个股技术指标（MACD/KDJ/RSI/MA/BOLL），返回与 K 线逐根对齐的序列。
+
+    指标需要预热：先取 4 倍长度（至少 160 个交易日）算完再截取尾部，
+    否则 MACD 的 EMA 开头几十根不收敛。
+    """
+    target = (code or "").strip()
+    if not target:
+        return _ak_error("技术指标", "股票代码不能为空")
+
+    hold = max(10, min(int(days or 60), 120))
+    warmup_days = max(hold * 4, 160)
+    end = date.today()
+    start = end - timedelta(days=warmup_days * 2)
+
+    try:
+        rows = akshare_service.stock_hist(
+            target, start.strftime("%Y%m%d"), end.strftime("%Y%m%d"), "qfq"
+        )
+    except akshare_service.AkshareError as exc:
+        return _ak_error(f"{target} 技术指标", str(exc))
+
+    series = indicator_service.compute_indicators(rows)[-hold:]
+    if not series:
+        return _ak_error(f"{target} 技术指标", "未获取到足够的K线用于计算指标")
+
+    klines = rows[-len(series):]
+    payload = {
+        "success": True,
+        "query": f"{target} 近 {len(series)} 根技术指标",
+        "code": target,
+        "days": len(series),
+        "klines": [
+            {
+                "日期": item.get("日期"),
+                "开盘": item.get("开盘"),
+                "收盘": item.get("收盘"),
+                "最高": item.get("最高"),
+                "最低": item.get("最低"),
+                "成交量": item.get("成交量"),
+            }
+            for item in klines
+        ],
+        "indicators": series,
+        "error": None,
+    }
+    payload["_mx_meta"] = _mx_result_meta(
+        from_cache=False,
+        quota_exhausted=False,
+        channel="akshare:indicators",
+        source="akshare:indicators",
     )
     return payload

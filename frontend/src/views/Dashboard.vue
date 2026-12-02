@@ -33,20 +33,19 @@
         <div class="card-header">
           <div class="card-title-row">
             <span class="card-title">行情走势</span>
-            <el-text size="small" type="info">{{ chartTargetLabel }}</el-text>
+            <el-text size="small" type="info">仅展示顶部四大指数</el-text>
           </div>
           <div class="kline-toolbar">
             <el-select
-              v-if="watchlist.length > 0"
-              v-model="chartCode"
+              v-model="chartIndex"
               size="small"
               class="kline-select"
             >
               <el-option
-                v-for="item in watchlist"
-                :key="item.code"
-                :label="`${item.name} ${item.code}`"
-                :value="item.code"
+                v-for="name in INDEX_LIST"
+                :key="name"
+                :label="name"
+                :value="name"
               />
             </el-select>
             <el-radio-group v-model="klineMode" size="small" @change="handleKlineModeChange">
@@ -621,31 +620,18 @@ function qualityAlertTagType(severity) {
 // 行情走势（日K / 分钟K）
 // =========================================================================
 
-/** 图表标的代码；为空表示无自选股，不请求接口 */
-const chartCode = ref('')
+/** 图表标的：只允许顶部四个指数 */
+const chartIndex = ref(INDEX_LIST[0])
 const klineMode = ref('day')
 const minutePeriod = ref('1')
 const klineRows = ref([])
 const klineLoading = ref(false)
-/** 请求序号：切换标的/模式/周期时丢弃过期响应 */
+/** 请求序号：切换指数/模式/周期时丢弃过期响应 */
 let klineLoadSeq = 0
 
-/** 当前标的名称+代码（无自选时回落到指数，仅用于展示） */
-const chartTarget = computed(() => {
-  if (!chartCode.value) return { name: '沪深300', code: '' }
-  const hit = watchlist.value.find((item) => item.code === chartCode.value)
-  return { name: hit?.name || chartCode.value, code: chartCode.value }
-})
 
-const chartTargetLabel = computed(() =>
-  chartTarget.value.code
-    ? `${chartTarget.value.name} ${chartTarget.value.code}`
-    : chartTarget.value.name
-)
 
-const klineEmptyText = computed(() =>
-  chartCode.value ? '暂无K线数据，请稍后重试' : '暂无可展示标的，请先添加自选股'
-)
+const klineEmptyText = computed(() => `${chartIndex.value} 暂无K线数据，请稍后重试`)
 
 /** 解析数值（兼容千分位），非法返回 NaN，由调用方过滤 */
 function parseKlineNumber(value) {
@@ -864,24 +850,24 @@ async function loadQualityAlertsForWatchlist() {
 }
 
 /**
- * 加载 K 线数据：日K 走 /market/history，分钟线走 /market/minute。
+ * 加载指数 K 线：日K 走 /market/index/history，分钟线走 /market/index/minute。
  * 失败时置空，由模板显示空状态（数据源限流属预期情况，不抛出）。
  */
 async function loadKlineData() {
-  if (!chartCode.value) {
-    klineRows.value = []
-    klineLoading.value = false
-    return
-  }
   const mySeq = ++klineLoadSeq
-  const code = chartCode.value
   klineLoading.value = true
   try {
     const res =
       klineMode.value === 'day'
-        ? await api.get(`/market/history/${code}`, { params: { adjust: 'qfq' } })
-        : await api.get(`/market/minute/${code}`, {
-            params: { period: minutePeriod.value, days: 1 },
+        ? await api.get('/market/index/history', {
+            params: { name: chartIndex.value, days: 30 },
+          })
+        : await api.get('/market/index/minute', {
+            params: {
+              name: chartIndex.value,
+              period: minutePeriod.value,
+              days: 1,
+            },
           })
     if (mySeq !== klineLoadSeq) return
     const data = res && res.code === 0 ? res.data : null
@@ -905,27 +891,15 @@ function handleMinutePeriodChange() {
   loadKlineData()
 }
 
-/** 自选列表刷新后同步标的：为空则清空，标的失效则回落到首只 */
+/** 切换指数后重新拉取 K 线（首屏也由 immediate 触发） */
 watch(
-  watchlist,
-  (list) => {
-    const codes = list.map((item) => item.code).filter(Boolean)
-    if (!codes.length) {
-      chartCode.value = ''
-      return
-    }
-    if (!chartCode.value || !codes.includes(chartCode.value)) {
-      chartCode.value = codes[0]
-    }
+  chartIndex,
+  () => {
+    klineRows.value = []
+    loadKlineData()
   },
   { immediate: true }
 )
-
-/** 标的切换（含自动选中首只）后重新拉取 K 线 */
-watch(chartCode, () => {
-  klineRows.value = []
-  loadKlineData()
-})
 
 /** 加载热点快讯 */
 async function loadHotNews() {

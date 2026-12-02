@@ -82,6 +82,35 @@ async def get_stock_minute(
     return mx_result_to_http(result)
 
 
+@router.get("/index/history")
+async def get_index_history(
+    name: str = Query(..., description="指数名称：上证指数/深证成指/创业板指/沪深300"),
+    days: int = Query(default=30, ge=1, le=120, description="回溯交易日数（默认 30）"),
+):
+    """首页行情图：指数日线（只开放顶部四个指数）"""
+    if not name or not name.strip():
+        return error_response(code=400, message="请提供指数名称")
+    result = await asyncio.to_thread(market_service.get_index_history, name.strip(), days)
+    return mx_result_to_http(result)
+
+
+@router.get("/index/minute")
+async def get_index_minute(
+    name: str = Query(..., description="指数名称：上证指数/深证成指/创业板指/沪深300"),
+    period: str = Query(default="1", description="周期: 1/5/15/30/60 分钟"),
+    days: int = Query(default=1, ge=1, le=5, description="回溯交易日数（默认当日）"),
+):
+    """首页行情图：指数分钟线（只开放顶部四个指数）"""
+    if not name or not name.strip():
+        return error_response(code=400, message="请提供指数名称")
+    if period not in ("1", "5", "15", "30", "60"):
+        return error_response(code=400, message="周期只支持 1/5/15/30/60")
+    result = await asyncio.to_thread(
+        market_service.get_index_minute, name.strip(), period, days
+    )
+    return mx_result_to_http(result)
+
+
 @router.get("/indices")
 async def get_index_quotes(
     names: str = Query(
@@ -97,4 +126,17 @@ async def get_index_quotes(
         return error_response(code=400, message="一次最多查询 12 个指数")
 
     result = await asyncio.to_thread(market_service.get_index_quotes, labels)
+    return mx_result_to_http(result)
+
+
+@router.get("/indicators/{code}")
+async def get_stock_indicators(
+    code: str,
+    days: int = Query(default=60, ge=10, le=120, description="返回的K线根数（10~120）"),
+):
+    """获取个股技术指标（MACD/KDJ/RSI/MA/BOLL），与 K 线逐根对齐"""
+    if not code or len(code) < 4:
+        return error_response(code=400, message="请输入有效的股票代码")
+
+    result = await asyncio.to_thread(market_service.get_stock_indicators, code, days)
     return mx_result_to_http(result)
