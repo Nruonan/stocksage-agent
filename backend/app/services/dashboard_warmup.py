@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,19 @@ def warm_dashboard_cache() -> None:
         akshare_service.stock_spot_all()
     except Exception as exc:
         logger.warning("全市场快照预热失败（可忽略）: %s", exc)
+
+    # 代码/名称表冷启动要 ~11s（akshare stock_info_a_code_name 翻 18 页），
+    # 单独起线程预热，别拖慢上面的快照与仪表盘预热
+    def _warm_code_list() -> None:
+        try:
+            from app.services import akshare_service
+
+            akshare_service.stock_code_list()
+            logger.info("股票代码表预热完成")
+        except Exception as exc:
+            logger.warning("股票代码表预热失败（可忽略）: %s", exc)
+
+    threading.Thread(target=_warm_code_list, daemon=True).start()
 
     try:
         from app.services.memory_service import get_memory_service

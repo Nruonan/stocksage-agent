@@ -36,7 +36,9 @@ _DATA_TYPE_FILES = {
 }
 
 # 当日缓存有效期（同一只股票同一天只调一次接口）
-_TODAY = date.today().isoformat()
+def _today() -> str:
+    """每次调用取当天日期：进程跨零点继续运行时缓存仍需失效。"""
+    return date.today().isoformat()
 
 
 class StockFileCache:
@@ -108,7 +110,7 @@ class StockFileCache:
         file_date = mtime.strftime("%Y-%m-%d")
 
         # 当日数据直接返回（不限小时数）
-        if file_date == _TODAY:
+        if file_date == _today():
             pass
         elif age_hours > max_age_hours:
             logger.debug("缓存过期: %s/%s (%.1f小时前)", stock_code, data_type, age_hours)
@@ -140,7 +142,7 @@ class StockFileCache:
                 "stock_code": stock_code,
                 "data_type": data_type,
                 "cached_at": datetime.now().isoformat(),
-                "cache_date": _TODAY,
+                "cache_date": _today(),
                 "data": data,
             }
             filepath.write_text(json.dumps(wrapper, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -158,7 +160,7 @@ class StockFileCache:
         if not filepath.exists():
             return False
         mtime = datetime.fromtimestamp(filepath.stat().st_mtime)
-        return mtime.strftime("%Y-%m-%d") == _TODAY
+        return mtime.strftime("%Y-%m-%d") == _today()
 
     # ---- grep 风格搜索 ----
 

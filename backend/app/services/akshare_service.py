@@ -731,7 +731,7 @@ def stock_notices(code: str, days: int = 365) -> list[dict]:
     if not target:
         raise AkshareError("股票代码不能为空", kind="not_found", source="stock_individual_notice_report")
 
-    cached = _cache_get("notice", target, TTL_NOTICE)
+    cached = _cache_get("notice", f"{target}:{days}", TTL_NOTICE)
     if cached is not None:
         return cached
 
@@ -751,7 +751,7 @@ def stock_notices(code: str, days: int = 365) -> list[dict]:
             retries=0,
         )
     )
-    _cache_set("notice", target, rows)
+    _cache_set("notice", f"{target}:{days}", rows)
     return rows
 
 
