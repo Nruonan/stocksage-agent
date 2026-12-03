@@ -83,6 +83,17 @@ class AgentSystem:
             selected_tools=selected_tools or [],
         )
 
+    def deep_research_stream(self, *, code: str, question: str, user_id: str = "default", horizon: str = "mid", style: str = "稳健", deadline_seconds: int = 180):
+        from agents.langchain_runtime.deep_research.orchestrator import deep_research_stream
+
+        yield from deep_research_stream(
+            code=code,
+            question=question,
+            user_id=user_id,
+            horizon=horizon,
+            style=style,
+            deadline_seconds=deadline_seconds,
+        )
     def is_ready(self) -> bool:
         try:
             from agents.langchain_runtime.llm_factory import resolve_llm_settings

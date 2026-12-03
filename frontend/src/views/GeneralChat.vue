@@ -2,7 +2,6 @@
   <div class="general-chat-page">
     <ChatAssistant
       context="general"
-      endpoint="/chat/general/stream"
       :stockCode="stockCode"
       :stockName="stockName"
       :chat-visible="true"

@@ -10,7 +10,11 @@ _TRACE_TITLES = {
     "policy.gate": "策略检查",
     "tool.result": "工具结果",
     "reflection.gap_recovery": "缺口补查",
-    "evidence.normalized": "证据汇总",
+    "tool_call_started": "工具开始",
+    "tool_call_completed": "工具完成",
+    "tool_call_failed": "工具失败",
+    "tool_call_retried": "工具重试",
+    "tool_call_fallback": "工具降级",
 }
 
 
@@ -49,6 +53,14 @@ def to_ndjson_event(event: dict[str, Any]) -> dict[str, Any]:
         return {"type": "delta", "content": content}
     if name == "synthesis.completed":
         return {**payload, "type": "telemetry", "stage": stage or "synthesis_completed"}
+    if name == "evidence.normalized":
+        # 证据折叠块：前端按 items 展示来源与时点
+        return {
+            "type": "evidence",
+            "stage": stage,
+            "items": payload.get("items") or [],
+            "gaps": payload.get("gaps") or [],
+        }
     if name in _TRACE_TITLES:
         return {
             "type": "trace",

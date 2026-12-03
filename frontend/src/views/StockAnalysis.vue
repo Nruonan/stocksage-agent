@@ -178,10 +178,11 @@
               </div>
               <div v-loading="klineLoading" class="chart-container">
                 <v-chart
+                  ref="klineChartRef"
                   v-if="hasChartData"
                   :option="chartOption"
                   autoresize
-                  style="height: 340px;"
+                  class="chart-fill"
                 />
                 <el-empty v-else description="暂无K线数据（数据源可能限流），稍后重试" />
               </div>
@@ -203,7 +204,7 @@
                     :key="indicatorTab"
                     :option="indicatorOption"
                     autoresize
-                    style="height: 200px;"
+                    class="chart-fill indicator-fill"
                   />
                   <el-empty v-else description="暂无技术指标数据" :image-size="60" />
                 </div>
@@ -413,7 +414,7 @@ export default { name: 'StockAnalysis' }
  * 提供个股深度分析功能：行情图表、财务数据、舆情分析、AI分析报告。
  * 路由参数 :code 可选，未指定时显示搜索框。
  */
-import { ref, computed, watch, onMounted, onActivated } from 'vue'
+import { ref, computed, watch, onMounted, onActivated, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { Star, MagicStick, Download, ChatDotRound } from '@element-plus/icons-vue'
@@ -434,10 +435,12 @@ import {
   TooltipComponent,
   LegendComponent,
   TitleComponent,
-  ToolboxComponent,
   MarkLineComponent,
+  DataZoomComponent,
+  ToolboxComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
+import * as echarts from 'echarts/core'
 
 use([
   CanvasRenderer,
@@ -450,6 +453,7 @@ use([
   TitleComponent,
   ToolboxComponent,
   MarkLineComponent,
+  DataZoomComponent,
 ])
 
 // =========================================================================
@@ -534,6 +538,21 @@ function holderMetricCellHasData(val) {
   if (!s || s === '--' || s === '—' || s === '-' || s === '暂无') return false
   return true
 }
+
+// 主图与副图 ref：用于 echarts.connect 联动缩放/平移
+const klineChartRef = ref(null)
+const indicatorChartRef = ref(null)
+
+/** 两图联动：任一图滚轮缩放/拖动，另一图同步 */
+function connectCharts() {
+  const a = klineChartRef.value
+  const b = indicatorChartRef.value
+  if (!a || !b) return
+  echarts.connect([a.chart, b.chart])
+}
+
+// 指标 tab 切换（:key 重建实例）后重新建立联动
+watch(indicatorTab, () => nextTick(connectCharts))
 
 const holdersShowRatioColumn = computed(() =>
   holdersData.value.some((r) => holderMetricCellHasData(r.ratio)),
@@ -792,9 +811,28 @@ function buildKlineOption() {
         saveAsImage: {},
       },
     },
+    // 图表不拦截滚轮（滚轮留给页面滚动），仅保留底部滑条拖动查看数据
+    dataZoom: [
+      {
+        type: 'inside',
+        xAxisIndex: [0, 1],
+        zoomOnMouseWheel: false,
+        moveOnMouseWheel: false,
+        start: klineChartData.value.candles.length > 20 ? 40 : 0,
+        end: 100,
+      },
+      {
+        type: 'slider',
+        xAxisIndex: [0, 1],
+        start: klineChartData.value.candles.length > 20 ? 40 : 0,
+        end: 100,
+        bottom: 4,
+        height: 16,
+      },
+    ],
     grid: [
-      { left: 8, right: 16, top: 56, height: '52%', containLabel: true },
-      { left: 8, right: 16, top: '74%', height: '14%', containLabel: true },
+      { left: 8, right: 16, top: 56, height: '48%', containLabel: true },
+      { left: 8, right: 16, top: '68%', height: '14%', containLabel: true },
     ],
     xAxis: [
       {
@@ -988,8 +1026,8 @@ function buildIndicatorLine(name, key) {
 
 const indicatorOption = computed(() => {
   const base = {
-    animation: false,
-    tooltip: { trigger: 'axis', confine: true },
+    // 副图不拦截滚轮（与主图一致，滚轮留给页面滚动）
+    dataZoom: [{ type: 'inside', xAxisIndex: 0, zoomOnMouseWheel: false, moveOnMouseWheel: false }],
     grid: { left: 8, right: 16, top: 30, bottom: 6, containLabel: true },
     xAxis: {
       type: 'category',
@@ -1525,7 +1563,6 @@ async function loadKlineData(seq = analysisLoadSeq) {
   if (!stockCode.value || seq !== analysisLoadSeq) return
   const mySeq = ++klineLoadSeq
   const isDay = klineMode.value === 'day'
-  klineLoading.value = true
   indicatorLoading.value = true
   try {
     // 日K 走指标接口：一次拿回 klines + indicators，主图与副图天然对齐且都保持 30 根
@@ -1539,7 +1576,8 @@ async function loadKlineData(seq = analysisLoadSeq) {
     if (mySeq !== klineLoadSeq || seq !== analysisLoadSeq) return
     klineRows.value = isDay ? data?.klines || [] : normalizeKlineRows(data?.tables?.[0])
     indicatorRows.value = Array.isArray(data?.indicators) ? data.indicators : []
-    indicatorKlines.value = isDay ? data?.klines || [] : []
+    // 两图都渲染后再建立联动（nextTick 等实例就绪）
+    nextTick(connectCharts)
   } catch (e) {
     if (mySeq === klineLoadSeq) {
       klineRows.value = []
@@ -2269,6 +2307,19 @@ onActivated(loadFromRoute)
   padding: 0 6px 0 0;
   overflow-y: auto;
   overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+}
+/* 行情图表 tab：内容区一屏放下，不产生内部滚动 */
+.analysis-tabs :deep(.el-tabs__content > .el-tab-pane) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.analysis-tabs :deep(.el-tab-pane > .chart-tab-body) {
+  flex: 1;
+  min-height: 0;
 }
 
 /* K 线切换工具条：与上方行情明细用分隔线 + 间距区分 */
@@ -2285,25 +2336,61 @@ onActivated(loadFromRoute)
 /* 图表：保证宽度参与布局，避免左侧画布被父级 clip */
 .chart-tab-body {
   position: relative;
-  min-height: 200px;
+  /* 视口内一屏放下：页头/明细之外的剩余高度全部给两张图，随窗口自适应 */
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.chart-tab-body :deep(.el-card__body) {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* ECharts 容器吃满父级剩余高度，autoresize 跟随窗口变化 */
+.chart-fill {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
 }
 .chart-container {
   width: 100%;
   min-width: 280px;
+  /* 高度完全自适应视口，不设固定下限，避免小屏出现纵向滚动条 */
   background: var(--surface);
   border: 1px solid var(--line-soft);
   border-radius: 10px;
   padding: 10px 6px 10px 10px;
   overflow: visible;
+  display: flex;
+  flex-direction: column;
+  flex: 1.3;
+  min-height: 0;
 }
+.indicator-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.indicator-chart {
+  flex: 1;
+  min-height: 140px;
+  display: flex;
+  flex-direction: column;
+}
+  /* 与页头同卡：上方留出与页头的间距，下方由卡片内边距收口 */
 .quote-detail {
-  /* 与页头同卡：上方留出与报价行的间距，下方由卡片内边距收口 */
   margin: 14px 0 0;
 }
 
-/* 技术指标副图（MACD / KDJ / RSI） */
+/* 技术指标副图（MACD / KDJ / RSI）：高度随剩余空间自适应，不产生纵向滚动条 */
 .indicator-card {
-  margin-top: 16px;
+  margin-top: 12px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 .indicator-card :deep(.el-card__header) {
   padding: 10px 14px;
@@ -2320,9 +2407,12 @@ onActivated(loadFromRoute)
   color: var(--text-muted);
 }
 .indicator-chart {
-  min-height: 240px;
+  /* 与卡片一样随剩余空间伸缩，ECharts autoresize 跟随 */
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
-
 /* 财务卡片 */
 .fin-card {
   text-align: center;

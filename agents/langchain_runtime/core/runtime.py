@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+import queue
+import threading
+from collections.abc import Generator, Iterator, Mapping
 from typing import Any
 
 from agents.langchain_runtime.core.events import runtime_event, to_ndjson_event
 from agents.langchain_runtime.core.evidence import build_evidence
 from agents.langchain_runtime.core.execution import execute_plan
 from agents.langchain_runtime.core.policy import apply_policy
+from agents.langchain_runtime.core.slots import slot_label
 from agents.langchain_runtime.core.state import (
     AgentState,
     ExecutionPlan,
@@ -17,6 +20,11 @@ from agents.langchain_runtime.core.state import (
     UserRequest,
 )
 from agents.langchain_runtime.core.synthesis import synthesize_with_adapter
+
+
+
+class _ExecutionAborted(Exception):
+    """消费方已取消，工具执行线程收到该异常即停手。"""
 
 
 class AgentRuntime:
@@ -101,23 +109,13 @@ class AgentRuntime:
 
         yield self._event(state, "runtime.stage.started", "tool_execution", "正在执行工具计划...")
         try:
-            execute_plan(state, self._tool_funcs(state))
+            tool_funcs = self._tool_funcs(state)
         except Exception as exc:
             yield self._failed(state, "tool_execution", exc)
             return
-        yield self._trace(
-            state,
-            "tool.result",
-            "tool_results",
-            "工具结果",
-            {
-                "ok_tools": [result.tool for result in state.execution.tool_results if result.status == "ok"],
-                "gap_tools": [result.tool for result in state.execution.tool_results if result.status != "ok"],
-                "results": [result.model_dump() for result in state.execution.tool_results],
-                "summary": _tool_execution_summary(state),
-                "tool_events": _tool_execution_events(state),
-            },
-        )
+        executed = yield from self._stream_tool_execution(state, tool_funcs)
+        if not executed:
+            return
 
         yield self._event(state, "runtime.stage.started", "evidence", "正在归并证据...")
         try:
@@ -132,6 +130,18 @@ class AgentRuntime:
             "证据汇总",
             {
                 "sources": [item.source for item in state.evidence.items],
+                "items": [
+                    {
+                        "source": item.source,
+                        "slot": item.slot,
+                        "slotLabel": slot_label(item.slot),
+                        "summary": item.summary,
+                        "freshness": item.freshness,
+                        "reliability": item.reliability,
+                        "asOf": item.as_of,
+                    }
+                    for item in state.evidence.items
+                ],
                 "gaps": state.evidence.data_gaps,
             },
         )
@@ -155,6 +165,67 @@ class AgentRuntime:
             raise TypeError("adapter.tool_funcs(state) must return a mapping")
         return dict(tool_funcs)
 
+    def _stream_tool_execution(
+        self, state: AgentState, tool_funcs: dict
+    ) -> Generator[dict[str, Any], None, bool]:
+        """在线程里跑 execute_plan，把每次工具开始/结束实时转成 trace 事件。
+
+        消费方被取消（GeneratorExit）时置中止标志，worker 在下一次工具事件回调处抛出，
+        立即停手，避免断线后仍把剩下的工具（含 LLM 工具）跑完。
+        """
+        events: queue.Queue = queue.Queue()
+        errors: list[Exception] = []
+        abort = threading.Event()
+
+        def _on_event(event: dict) -> None:
+            if abort.is_set():
+                raise _ExecutionAborted
+            events.put(event)
+
+        def _worker() -> None:
+            try:
+                execute_plan(state, tool_funcs, on_event=_on_event)
+            except _ExecutionAborted:
+                pass
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                events.put(None)
+
+        worker = threading.Thread(target=_worker, daemon=True, name="agent-tool-exec")
+        worker.start()
+        try:
+            while True:
+                item = events.get()
+                if item is None:
+                    break
+                yield self._tool_event(state, item)
+        finally:
+            if worker.is_alive():
+                abort.set()
+            worker.join(timeout=5)
+        if errors:
+            yield self._failed(state, "tool_execution", errors[0])
+            return False
+        yield self._trace(
+            state,
+            "tool.result",
+            "tool_results",
+            "工具结果",
+            {
+                "ok_tools": [result.tool for result in state.execution.tool_results if result.status == "ok"],
+                "gap_tools": [result.tool for result in state.execution.tool_results if result.status != "ok"],
+                "results": [result.model_dump() for result in state.execution.tool_results],
+                "summary": _tool_execution_summary(state),
+                "tool_events": _tool_execution_events(state),
+            },
+        )
+        return True
+
+    def _tool_event(self, state: AgentState, item: dict[str, Any]) -> dict[str, Any]:
+        """把 execution 回调的原始事件转成 NDJSON trace 事件（stage 即事件名）。"""
+        name = str(item.get("name") or "tool_call_started")
+        return self._trace(state, name, name, _tool_event_content(item), item)
     def _event(
         self,
         state: AgentState,
@@ -199,6 +270,20 @@ class AgentRuntime:
             {"operation": "agent.core", "answer_length": len(state.synthesis.final_answer)},
         )
 
+
+def _tool_event_content(item: dict[str, Any]) -> str:
+    """工具事件的一句话描述，给 trace 卡片直接展示。"""
+    tool = item.get("tool") or "工具"
+    name = item.get("name")
+    if name == "tool_call_started":
+        return f"正在执行 {tool}…"
+    if name == "tool_call_completed":
+        return f"{tool} 完成（{item.get('duration_ms', 0)}ms）"
+    if name == "tool_call_failed":
+        return f"{tool} 失败: {item.get('error') or '未知错误'}"
+    if name == "tool_call_retried":
+        return f"{tool} 第 {item.get('attempt', 1)} 次重试"
+    return f"{tool} 已降级到备用工具 {item.get('fallback_from_tool') or ''}".strip()
 
 def _tool_execution_summary(state: AgentState) -> dict[str, int]:
     results = state.execution.tool_results

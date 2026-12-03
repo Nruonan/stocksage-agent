@@ -48,7 +48,7 @@ def iter_chat_stream_events(
     session_id: int | None = None,
     general_chat: bool = False,
 ) -> Iterator[dict]:
-    """产出与 POST /api/v1/chat/stream 一致的 NDJSON 事件字典。"""
+    """产出 WS /api/v1/chat/ws 使用的事件字典。"""
     from agents.agent_system import get_agent_system
 
     asys = get_agent_system()

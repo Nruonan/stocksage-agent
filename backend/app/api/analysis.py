@@ -26,10 +26,10 @@ async def generate_report_removed(
         content=error_response(
             code=410,
             message=(
-                "该接口已移除。请使用 POST /api/v1/chat/stream（AI 对话助手），"
+                "该接口已移除。请使用 WebSocket /api/v1/chat/ws（AI 对话助手），"
                 "或个股分析页的舆情 / 数据 / 巴菲特流式分析。"
             ),
-            data={"replacement_chat": "/api/v1/chat/stream", "stock_code": code},
+            data={"replacement_chat_ws": "/api/v1/chat/ws", "stock_code": code},
         ),
     )
 

@@ -63,6 +63,7 @@
               </div>
             </div>
             <div class="msg-text" v-html="renderMarkdown(msg.content)"></div>
+            <ChatEvidence :items="msg.evidence || []" />
           </div>
         </div>
 
@@ -89,6 +90,7 @@
               </div>
             </div>
             <div v-if="streamingContent" class="msg-text streaming-text" v-html="renderMarkdown(streamingContent)"></div>
+            <ChatEvidence v-if="currentEvidence.length" :items="currentEvidence" />
             <div v-if="currentEmotion" class="msg-emotion">{{ currentEmotion }}</div>
           </div>
         </div>
@@ -180,12 +182,12 @@ import {
 import { createChatChannel } from '@/api/chatWs'
 import { scopedStorageKey } from '@/utils/auth'
 import HistoryDrawer from './HistoryDrawer.vue'
+import ChatEvidence from './ChatEvidence.vue'
 
 const props = defineProps({
   stockCode: { type: String, default: '' },
   stockName: { type: String, default: '' },
   context: { type: String, default: 'stock' },
-  endpoint: { type: String, default: '/chat/stream' },
   /** 当前是否在「AI对话助手」标签页（用于首次进入时展示问候语） */
   chatVisible: { type: Boolean, default: false },
 })
@@ -197,6 +199,7 @@ const streamingContent = ref('')
 const currentThinking = ref('')
 const currentEmotion = ref('')
 const traceBlocks = ref([])
+const currentEvidence = ref([])
 const traceExpanded = ref(true)
 const msgContainer = ref(null)
 // 会话 ID 持久化到 sessionStorage（按用户隔离），刷新后仍能续接同一会话
@@ -329,6 +332,7 @@ async function sendMessage() {
   currentThinking.value = ''
   currentEmotion.value = ''
   traceBlocks.value = []
+  currentEvidence.value = []
   scrollToBottom()
 
   currentMsgId.value = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -352,11 +356,13 @@ async function sendMessage() {
     const assistantText = (streamingContent.value || '').trim()
     if (assistantText) {
       const traceSnapshot = traceBlocks.value.length ? [...traceBlocks.value] : null
+      const evidenceSnapshot = currentEvidence.value.length ? [...currentEvidence.value] : null
       messages.value.push({
         role: 'assistant',
         content: assistantText,
         trace: traceSnapshot,
         traceExpanded: false,
+        evidence: evidenceSnapshot,
       })
     }
   } catch (e) {
@@ -378,6 +384,7 @@ async function sendMessage() {
     currentEmotion.value = ''
     currentMsgId.value = ''
     traceBlocks.value = []
+    currentEvidence.value = []
     traceExpanded.value = true
   }
 }
@@ -407,11 +414,23 @@ function handleChatEvent(event) {
         appendTraceEvent(event)
       }
       break
+    case 'chat.tool_start':
+    case 'chat.tool_result':
+    case 'chat.tool_retry':
+      appendTraceEvent(event)
+      break
+    case 'chat.evidence':
+      currentEvidence.value = Array.isArray(event.items) ? event.items : []
+      break
     case 'chat.delta':
       streamingContent.value += event.content || event.text || ''
       break
     case 'chat.summary':
       streamingContent.value += '\n\n**总结**：' + (event.content || '') + '\n'
+      break
+    case 'session.resumed':
+      // 断线重连后续接同一轮回答，已收到的增量由 seq 去重，这里只提示状态
+      currentThinking.value = '连接已恢复，继续接收回答…'
       break
     case 'chat.done':
       currentThinking.value = ''
@@ -428,6 +447,7 @@ function clearChat() {
   messages.value = []
   streamingContent.value = ''
   traceBlocks.value = []
+  currentEvidence.value = []
   currentThinking.value = ''
   currentEmotion.value = ''
   seedGreeting()
@@ -440,6 +460,7 @@ function startNewChat() {
   currentThinking.value = ''
   currentEmotion.value = ''
   traceBlocks.value = []
+  currentEvidence.value = []
   seedGreeting()
 }
 
@@ -455,6 +476,7 @@ function loadSessionFromHistory(payload) {
   currentThinking.value = ''
   currentEmotion.value = ''
   traceBlocks.value = []
+  currentEvidence.value = []
   if (messages.value.length === 0) {
     seedGreeting()
   }

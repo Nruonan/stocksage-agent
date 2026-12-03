@@ -195,7 +195,6 @@ from app.api.analysis import router as analysis_router
 from app.api.watchlist import router as watchlist_router
 from app.api.buffett import router as buffett_router
 from app.api.simulation import router as simulation_router
-from app.api.chat import router as chat_router
 from app.api.chat_ws import router as chat_ws_router
 from app.api.history import router as history_router
 from app.api.agent_api import router as agent_router
@@ -218,7 +217,6 @@ app.include_router(analysis_router, prefix="/api/v1")
 app.include_router(watchlist_router, prefix="/api/v1")
 app.include_router(buffett_router, prefix="/api/v1")
 app.include_router(simulation_router, prefix="/api/v1")
-app.include_router(chat_router, prefix="/api/v1")
 app.include_router(chat_ws_router, prefix="/api/v1")
 app.include_router(history_router, prefix="/api/v1")
 app.include_router(agent_router, prefix="/api/v1")

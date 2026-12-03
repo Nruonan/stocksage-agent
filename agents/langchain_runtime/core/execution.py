@@ -12,6 +12,7 @@ from agents.langchain_runtime.core.tool_params import validate_tool_input
 from agents.langchain_runtime.core.tool_result import normalize_tool_result
 from agents.langchain_runtime.tool_registry import all_tool_descriptors
 
+ToolEventHandler = Callable[[dict], None]
 
 ToolFunc = Callable[[str], str]
 _RETRYABLE_TOOLS = {"tavily_search", "mx_search", "structured_market_data"}
@@ -52,7 +53,9 @@ def execute_plan(
     state: AgentState,
     tool_funcs: dict[str, ToolFunc],
     max_parallel_tools: int = 4,
+    on_event: ToolEventHandler | None = None,
 ) -> list[ToolExecutionResult]:
+    """按依赖分批执行工具；`on_event` 收到每一次工具开始/结束的实时事件。"""
     started = perf_counter()
     try:
         try:
@@ -71,23 +74,26 @@ def execute_plan(
             for index, step in enumerate(batch):
                 failed_deps = [dependency for dependency in step.depends_on if dependency in failed_step_ids]
                 if failed_deps:
-                    indexed_results[index] = _skip_step_failed_dependencies(step, failed_deps)
+                    skipped = _skip_step_failed_dependencies(step, failed_deps)
+                    indexed_results[index] = skipped
+                    _emit_started(on_event, step)
+                    _emit_result(on_event, skipped)
                 else:
                     steps_to_execute.append((index, step))
 
             if len(steps_to_execute) == 1:
                 index, step = steps_to_execute[0]
-                indexed_results[index] = _execute_step(step, tool_funcs)
+                indexed_results[index] = _run_step(step, tool_funcs, on_event)
             elif steps_to_execute:
                 futures = [
-                    (index, _BATCH_EXECUTOR.submit(_execute_step, step, tool_funcs))
+                    (index, _BATCH_EXECUTOR.submit(_run_step, step, tool_funcs, on_event))
                     for index, step in steps_to_execute
                 ]
                 for index, future in futures:
                     indexed_results[index] = future.result()
 
             batch_results = [indexed_results[index] for index in range(len(batch))]
-            batch_results.extend(_execute_fallbacks(batch_results, tool_funcs))
+            batch_results.extend(_execute_fallbacks(batch_results, tool_funcs, on_event))
             results.extend(batch_results)
             state.execution.tool_results = list(results)
             failed_step_ids.update(result.step_id for result in batch_results if result.status != "ok")
@@ -101,6 +107,64 @@ def execute_plan(
         return results
     finally:
         state.execution.duration_ms = _elapsed_ms(started)
+
+
+def _run_step(
+    step: ToolStep,
+    tool_funcs: dict[str, ToolFunc],
+    on_event: ToolEventHandler | None = None,
+) -> ToolExecutionResult:
+    """执行单个工具步骤，并在开始/结束各推一次事件。"""
+    _emit_started(on_event, step)
+    result = _execute_step(step, tool_funcs)
+    _emit_result(on_event, result)
+    return result
+
+
+def _emit_started(on_event: ToolEventHandler | None, step: ToolStep) -> None:
+    _emit(
+        on_event,
+        {
+            "name": "tool_call_started",
+            "step_id": step.id,
+            "tool": step.tool,
+            "input": step.input,
+            "reason": step.reason,
+            "required": step.required,
+        },
+    )
+
+
+def _emit_result(on_event: ToolEventHandler | None, result: ToolExecutionResult) -> None:
+    base = {
+        "step_id": result.step_id,
+        "tool": result.tool,
+        "status": result.status,
+        "duration_ms": result.duration_ms,
+    }
+    retry_count = int(result.metadata.get("retry_count") or 0)
+    for attempt in range(retry_count):
+        _emit(on_event, {"name": "tool_call_retried", **base, "attempt": attempt + 1})
+    if result.metadata.get("fallback_from"):
+        _emit(
+            on_event,
+            {
+                "name": "tool_call_fallback",
+                **base,
+                "fallback_from": result.metadata.get("fallback_from"),
+                "fallback_from_tool": result.metadata.get("fallback_from_tool"),
+            },
+        )
+    if result.status == "ok":
+        _emit(on_event, {"name": "tool_call_completed", **base})
+    else:
+        _emit(on_event, {"name": "tool_call_failed", **base, "error": result.error})
+
+
+def _emit(on_event: ToolEventHandler | None, event: dict) -> None:
+    if on_event is None:
+        return
+    on_event(event)
 
 
 def _execute_step(step: ToolStep, tool_funcs: dict[str, ToolFunc]) -> ToolExecutionResult:
@@ -267,6 +331,7 @@ def _execute_step(step: ToolStep, tool_funcs: dict[str, ToolFunc]) -> ToolExecut
 def _execute_fallbacks(
     batch_results: list[ToolExecutionResult],
     tool_funcs: dict[str, ToolFunc],
+    on_event: ToolEventHandler | None = None,
 ) -> list[ToolExecutionResult]:
     fallback_results: list[ToolExecutionResult] = []
     for result in batch_results:
@@ -282,6 +347,7 @@ def _execute_fallbacks(
                 required=False,
                 timeout_seconds=30,
             )
+            _emit_started(on_event, fallback_step)
             fallback_result = _execute_step(fallback_step, tool_funcs)
             fallback_result.metadata.update(
                 {
@@ -291,6 +357,7 @@ def _execute_fallbacks(
                 }
             )
             fallback_result.metadata = _refresh_tool_result_metadata(fallback_result)
+            _emit_result(on_event, fallback_result)
             fallback_results.append(fallback_result)
             break
     return fallback_results
