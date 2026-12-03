@@ -453,8 +453,8 @@ MIT License
 ## 作者
 
 ```
-- GitHub: [@lcyting](https://github.com/lcyting)
-- Email: lcy154745@163.com
+- GitHub: [@nruonan](https://github.com/nruonan)
+- Email: nruonan6@163.com
 ```
 
 ---
