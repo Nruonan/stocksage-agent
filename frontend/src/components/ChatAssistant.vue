@@ -63,6 +63,7 @@
               </div>
             </div>
             <div class="msg-text" v-html="renderMarkdown(msg.content)"></div>
+            <ChatRecommendation v-if="msg.recommendation" :data="msg.recommendation" />
             <ChatEvidence :items="msg.evidence || []" />
           </div>
         </div>
@@ -90,6 +91,7 @@
               </div>
             </div>
             <div v-if="streamingContent" class="msg-text streaming-text" v-html="renderMarkdown(streamingContent)"></div>
+            <ChatRecommendation v-if="currentRecommendation" :data="currentRecommendation" />
             <ChatEvidence v-if="currentEvidence.length" :items="currentEvidence" />
             <div v-if="currentEmotion" class="msg-emotion">{{ currentEmotion }}</div>
           </div>
@@ -246,6 +248,7 @@ import api from '@/api'
 import { scopedStorageKey } from '@/utils/auth'
 import HistoryDrawer from './HistoryDrawer.vue'
 import ChatEvidence from './ChatEvidence.vue'
+import ChatRecommendation from './ChatRecommendation.vue'
 
 const props = defineProps({
   stockCode: { type: String, default: '' },
@@ -263,6 +266,7 @@ const currentThinking = ref('')
 const currentEmotion = ref('')
 const traceBlocks = ref([])
 const currentEvidence = ref([])
+const currentRecommendation = ref(null)
 const traceExpanded = ref(true)
 const msgContainer = ref(null)
 // 会话 ID 持久化到 sessionStorage（按用户隔离），刷新后仍能续接同一会话
@@ -491,6 +495,7 @@ async function sendMessage() {
   currentEmotion.value = ''
   traceBlocks.value = []
   currentEvidence.value = []
+  currentRecommendation.value = null
   scrollToBottom()
 
   currentMsgId.value = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -521,8 +526,9 @@ async function sendMessage() {
         trace: traceSnapshot,
         traceExpanded: false,
         evidence: evidenceSnapshot,
+        recommendation: currentRecommendation.value,
       })
-    } else if (traceBlocks.value.length || currentEvidence.value.length) {
+    } else if (traceBlocks.value.length || currentEvidence.value.length || currentRecommendation.value) {
       // 整轮没有任何正文（如模型空回复）但过程有产出：把 trace/evidence 落成消息，
       // 避免「看起来什么都没发生、会话消息也没了」
       const traceSnapshot = traceBlocks.value.length ? [...traceBlocks.value] : null
@@ -533,6 +539,7 @@ async function sendMessage() {
         trace: traceSnapshot,
         traceExpanded: true,
         evidence: evidenceSnapshot,
+        recommendation: currentRecommendation.value,
       })
     }
   } catch (e) {
@@ -544,6 +551,7 @@ async function sendMessage() {
         content: `${partial}\n\n（回答中断，未完整结束）`,
         trace: null,
         traceExpanded: false,
+        recommendation: currentRecommendation.value,
       })
     } else if (traceBlocks.value.length) {
       messages.value.push({
@@ -551,6 +559,7 @@ async function sendMessage() {
         content: '（回答中断，未生成正文；以下为执行过程记录。）',
         trace: [...traceBlocks.value],
         traceExpanded: true,
+        recommendation: currentRecommendation.value,
       })
     }
     ElMessage.error('对话失败: ' + (e.message || '未知错误'))
@@ -562,6 +571,7 @@ async function sendMessage() {
     currentMsgId.value = ''
     traceBlocks.value = []
     currentEvidence.value = []
+    currentRecommendation.value = null
     traceExpanded.value = true
   }
 }
@@ -599,6 +609,15 @@ function handleChatEvent(event) {
     case 'chat.evidence':
       currentEvidence.value = Array.isArray(event.items) ? event.items : []
       break
+    case 'chat.recommendation':
+      currentRecommendation.value = {
+        candidates: Array.isArray(event.candidates) ? event.candidates : [],
+        as_of: event.as_of || '',
+        filters_applied: event.filters_applied || [],
+        degraded: event.degraded || '',
+        disclaimer: event.disclaimer || '',
+      }
+      break
     case 'chat.delta':
       streamingContent.value += event.content || event.text || ''
       break
@@ -625,6 +644,7 @@ function clearChat() {
   streamingContent.value = ''
   traceBlocks.value = []
   currentEvidence.value = []
+  currentRecommendation.value = null
   currentThinking.value = ''
   currentEmotion.value = ''
   seedGreeting()
@@ -638,6 +658,7 @@ function startNewChat() {
   currentEmotion.value = ''
   traceBlocks.value = []
   currentEvidence.value = []
+  currentRecommendation.value = null
   seedGreeting()
 }
 
@@ -674,6 +695,7 @@ function loadSessionFromHistory(payload) {
   currentEmotion.value = ''
   traceBlocks.value = []
   currentEvidence.value = []
+  currentRecommendation.value = null
   if (messages.value.length === 0) {
     seedGreeting()
   }

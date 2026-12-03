@@ -15,11 +15,9 @@ from agents.text_truncation import truncate_at_natural_boundary
 
 from .advisor import run_advisor
 from .context import compact_history
-from .core.runtime import AgentRuntime
-from .core.state import UserRequest
 from .data_analysis import run_data_analysis
+from .disclaimer import disclaimer_delta, has_disclaimer
 from .event_adapter import final_text_from_result, stream_to_events
-from .general_chat.adapter import GeneralChatAdapter
 from .llm_factory import create_chat_model, resolve_llm_settings
 from .middleware import handle_tool_errors
 from .observability import llm_done_event, llm_error_event, llm_start_event, start_timer
@@ -31,7 +29,6 @@ from .tool_registry import (
     optional_tool_context,
     optional_tools_by_name,
     query_registered_tool,
-    tool_registry_context,
 )
 
 logger = logging.getLogger(__name__)
@@ -123,7 +120,14 @@ def coordinator_chat_stream(user_message: str, history: list | None, agent_syste
         yield {"type": "status", "content": "投资分析完成\n"}
 
     yield {"type": "status", "content": "\n---\n"}
-    yield from _stream_aggregated_response(user_message, agent_results, agents_to_call, code, name)
+    answer_parts: list[str] = []
+    for event in _stream_aggregated_response(user_message, agent_results, agents_to_call, code, name):
+        if event.get("type") == "delta":
+            answer_parts.append(event.get("content") or event.get("text") or "")
+        yield event
+    # #30：多 Agent 合并结果同样在出口补齐免责
+    if not has_disclaimer("".join(answer_parts)):
+        yield {"type": "delta", "content": disclaimer_delta()}
     if len(agent_results) > 1:
         yield {"type": "summary", "content": "以上为各分析引擎输出的整合结果，仅供参考，不构成投资建议。"}
     elif agent_results:
@@ -135,22 +139,15 @@ def coordinator_general_chat_stream(
     user_message: str,
     history: list | None = None,
     selected_tools: list[str] | None = None,
+    session_entity=None,
 ) -> Iterator[dict]:
-    """通用金融聊天：不进入股票 Agent 路由。"""
+    """通用金融聊天：不进入股票 Agent 路由。
+
+    阶段 7 起 core 模式（`GENERAL_CHAT_PIPELINE=core`）已下线：该分支不经过
+    `general_chat/pipeline.py`，无法享受意图路由与惰性调度，保留只会造成两条链路行为不一致。
+    """
     yield {"type": "thinking", "content": "正在准备通用金融回答...\n"}
     pipeline_mode = (os.getenv("GENERAL_CHAT_PIPELINE") or "v2").strip().lower()
-    if pipeline_mode == "core":
-        adapter = GeneralChatAdapter(history=history or [], selected_tools=selected_tools or [])
-        runtime = AgentRuntime(adapter)
-        yield from runtime.stream(
-            UserRequest(
-                message=user_message,
-                agent_type="general_chat",
-                selected_tools=selected_tools or [],
-            )
-        )
-        yield {"type": "done"}
-        return
 
     if pipeline_mode != "v1":
         from agents.langchain_runtime.general_chat.pipeline import general_chat_stream
@@ -159,6 +156,7 @@ def coordinator_general_chat_stream(
             user_message=user_message,
             history=history or [],
             selected_tools=selected_tools or [],
+            session_entity=session_entity,
         )
         yield {"type": "done"}
         return
@@ -422,10 +420,12 @@ def _handle_general(
         messages.append({"role": "user", "content": message})
         last_chunk = None
         emitted_delta = False
+        answer_parts: list[str] = []
 
         for event in stream_to_events(_stream_agent_chunks(agent, messages)):
             if event.get("type") == "delta" and (event.get("content") or event.get("text")):
                 emitted_delta = True
+                answer_parts.append(event.get("content") or event.get("text") or "")
             yield event
             last_chunk = event
 
@@ -442,6 +442,7 @@ def _handle_general(
             if content:
                 last_chunk = fallback_result
                 emitted_delta = True
+                answer_parts.append(content)
                 yield {"type": "delta", "content": content}
 
         if not emitted_delta:
@@ -449,6 +450,8 @@ def _handle_general(
                 "type": "delta",
                 "content": "模型本次没有返回有效内容，请稍后重试，或换一种更具体的问法。",
             }
+        if not has_disclaimer("".join(answer_parts)):
+            yield {"type": "delta", "content": disclaimer_delta()}
 
         yield llm_done_event("chat.general", settings, started_at, last_chunk)
     except Exception as exc:

@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import os
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeoutError
 from time import perf_counter
 from typing import Callable
+
+from agents.langchain_runtime.core.slots import slot_for_tool, slot_label
 from agents.text_truncation import truncate_at_natural_boundary
 
 from .evidence import ToolExecutionResult
+from .scoring_context import build_scoring_context
+from .sufficiency import evidence_is_sufficient, satisfied_slots
 from .tool_plan import ToolPlanResult, ToolStep
 
 
@@ -31,6 +36,20 @@ CATEGORY_BY_TOOL = {
 _TOOL_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gc-tool")
 _LLM_TOOL_TIMEOUT = 200
 _DEFAULT_TOOL_TIMEOUT = 45
+# #54：if_ok 惰性段最多执行的步数，与 tool_plan.MAX_IF_OK_SLOTS 对齐
+MAX_LAZY_STEPS = 2
+
+# #26：失败时给出替代路径，避免最终回答只剩"无法获取数据"
+TOOL_FALLBACK_HINTS: dict[str, str] = {
+    "structured_market_data": "行情接口受限，已尝试备用源；如需精确数值请稍后重试，或提供 6 位股票代码重试。",
+    "structured_stock_data": "结构化数据接口受限，可改用妙想行情兜底，或稍后重试。",
+    "mx_data": "妙想行情接口受限，若降级到过期快照请在回答中注明数据时点。",
+    "mx_search": "A 股资讯接口受限，已改用公开网页检索补充。",
+    "tavily_search": "联网检索未返回，回答仅基于 A 股数据源。",
+    "sentiment_ai": "舆情分析不可用，改为直接引用原始资讯证据。",
+    "advisor": "投资参考生成失败，可基于已有证据自行判断，或稍后重试。",
+    "buffett": "巴菲特评估不可用，请确认已启用该工具且提供 6 位 A 股代码。",
+}
 
 
 def _call_tool_with_timeout(func: ToolFunc, query: str, tool: str) -> str:
@@ -48,7 +67,19 @@ def execute_tool_plan(
     tool_funcs: dict[str, ToolFunc],
     on_event: ToolEventHandler | None = None,
 ) -> list[ToolExecutionResult]:
-    """按计划的阶段顺序执行工具；`on_event` 收到每次工具开始/结束的实时事件。"""
+    """先跑 must 批（保持并行），再按充分性判定惰性执行 if_ok 步骤。"""
+    results = _run_must_batch(plan, user_message, tool_funcs, on_event)
+    results.extend(_run_lazy_steps(plan, user_message, tool_funcs, on_event, results))
+    return results
+
+
+def _run_must_batch(
+    plan: ToolPlanResult,
+    user_message: str,
+    tool_funcs: dict[str, ToolFunc],
+    on_event: ToolEventHandler | None,
+) -> list[ToolExecutionResult]:
+    """must 段：时点/实体前置，数据类并行，衍生类收尾。结构保持不变。"""
     results: list[ToolExecutionResult] = []
 
     for step in plan.steps:
@@ -56,7 +87,9 @@ def execute_tool_plan(
             results.append(_run_step(step, user_message, tool_funcs, results, on_event))
 
     parallel_steps = [
-        step for step in plan.steps if step.tool in {"structured_market_data", "structured_stock_data", "mx_data", "mx_search", "tavily_search"}
+        step
+        for step in plan.steps
+        if step.tool in {"structured_market_data", "structured_stock_data", "mx_data", "mx_search", "tavily_search"}
     ]
     if parallel_steps:
         max_workers = max(1, min(len(parallel_steps), 3))
@@ -87,6 +120,61 @@ def execute_tool_plan(
             results.append(_run_step(step, user_message, tool_funcs, results, on_event))
 
     return results
+
+
+def _run_lazy_steps(
+    plan: ToolPlanResult,
+    user_message: str,
+    tool_funcs: dict[str, ToolFunc],
+    on_event: ToolEventHandler | None,
+    results: list[ToolExecutionResult],
+) -> list[ToolExecutionResult]:
+    """if_ok 段：已满足的槽位直接跳过，剩余按预算串行执行（最多 MAX_LAZY_STEPS 个）。"""
+    lazy_steps = list(plan.lazy_steps)
+    if plan.lazy_needs_sentiment_analysis:
+        lazy_steps.append(
+            ToolStep(tool="sentiment_ai", reason="舆情槽位为 if_ok，must 证据不足时补做舆情分析。")
+        )
+    if not lazy_steps:
+        return []
+
+    if os.getenv("GENERAL_CHAT_LAZY_TOOLS", "1").strip() == "0":
+        executed: list[ToolExecutionResult] = []
+        for step in lazy_steps:
+            executed.append(_run_step(step, user_message, tool_funcs, [*results, *executed], on_event))
+        return executed
+
+    done = satisfied_slots(results)
+    sufficient = evidence_is_sufficient(results)
+    executed: list[ToolExecutionResult] = []
+    budget = MAX_LAZY_STEPS
+    for step in lazy_steps:
+        slot = slot_for_tool(step.tool)
+        if slot and slot in done:
+            _emit_skip(on_event, step, f"{slot_label(slot)}已由 must 证据满足")
+            continue
+        # 行情与财务已到手时，资讯/联网类 if_ok 步骤不再补做
+        if sufficient and slot in {"sentiment", "web"}:
+            _emit_skip(on_event, step, "行情与财务证据已足够回答，跳过资讯补查")
+            continue
+        if budget <= 0:
+            _emit_skip(on_event, step, "惰性预算已用尽")
+            continue
+        budget -= 1
+        executed.append(_run_step(step, user_message, tool_funcs, [*results, *executed], on_event))
+    return executed
+
+
+def _emit_skip(on_event: ToolEventHandler | None, step: ToolStep, reason: str) -> None:
+    _emit(
+        on_event,
+        {
+            "name": "tool_call_skipped",
+            "tool": step.tool,
+            "slot": slot_for_tool(step.tool),
+            "reason": reason,
+        },
+    )
 
 
 def _run_step(
@@ -140,6 +228,8 @@ def _execute_step(
             output=f"错误：工具 {step.tool} 不可用。",
             category=CATEGORY_BY_TOOL.get(step.tool, "general"),
             status="error",
+            error=f"tool_not_available:{step.tool}",
+            hint=TOOL_FALLBACK_HINTS.get(step.tool, ""),
         )
 
     query = _build_query(step, user_message, previous_results)
@@ -158,6 +248,7 @@ def _execute_step(
             category=CATEGORY_BY_TOOL.get(step.tool, "general"),
             status="error",
             error=str(exc),
+            hint=TOOL_FALLBACK_HINTS.get(step.tool, ""),
         )
 
 
@@ -181,7 +272,15 @@ def _build_query(step: ToolStep, user_message: str, previous_results: list[ToolE
                 "sentiment_ai",
             }
         )
-        return f"用户问题: {user_message}\n\n以下是已获取证据：\n{evidence_text}\n\n请生成投资参考，包含结论、依据、风险和观察条件。"
+        scoring = build_scoring_context(previous_results)
+        scoring_block = f"\n\n{scoring}\n" if scoring else ""
+        return (
+            f"用户问题: {user_message}\n"
+            f"{scoring_block}"
+            f"\n以下是已获取证据：\n{evidence_text}\n\n"
+            "请生成投资参考，包含结论、依据、风险和观察条件。"
+            "若确定性结论块给出评分或目标价，必须引用且不得与其冲突。"
+        )
     if step.tool == "sentiment_ai":
         evidence_text = "\n\n".join(
             f"## {item.tool}\n{truncate_at_natural_boundary(item.output, 1800, '...')}"

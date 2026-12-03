@@ -57,7 +57,17 @@ scripts/build_exe.py    PyInstaller 打包；run_exe.py 一体化运行入口
 
 ### 3. 通用金融聊天
 
-`WS /api/v1/chat/ws`（唯一入口，见 `api/chat_ws.py` + `services/chat_ws_hub.py`；旧 HTTP NDJSON 端点已删除）→ `services/chat_service.py` → `agents/langchain_runtime/general_chat/pipeline.py`：语义规划（`planner.py` 输出 `slots[{id, priority}]` + `answer_shape`）→ 工具计划（`tool_plan.py` 按 must/if_ok/optional 与预算裁剪、给 `structured_market_data` 传 `sections=`）→ 执行（`executor.py`，工具来自 `tool_registry.py`，每步发 `tool_call_*` 事件）→ 证据聚合（`evidence.py`，条目带 `slot`/`as_of`）→ 合成（`prompts.py`）。WS 层把事件映射为 `chat.delta/trace/tool_start/tool_result/tool_retry/evidence/done`，`session.resume` 按 `seq` 断线续传；篇幅由 `agents/text_truncation.py` 控制在自然边界。
+`WS /api/v1/chat/ws`（唯一入口，见 `api/chat_ws.py` + `services/chat_ws_hub.py`；旧 HTTP NDJSON 端点已删除）→ `services/chat_service.py` → `agents/langchain_runtime/general_chat/pipeline.py`：
+
+1. **意图路由**（`router.py`，确定性）：`chat`/`concept` 直答（跳过 planner 与工具）、`recommend` 走推荐引擎、`fact`/`analysis` 进 planner；`ROUTE_MIN_CONFIDENCE=0.6` 以下回落 planner，避免误杀需要数据的问句。
+2. **指代补全**（#25）：当前句无代码、无已知股票名、且命中"它/这只/该股"时，拼接会话标的（`session_entity` 或历史最近一条含代码的用户消息）；`其它/其他` 先剔除。
+3. **语义规划**：`planner.py` 输出 `slots[{id, priority}]` + `answer_shape`。
+4. **工具计划**：`tool_plan.py` 把 must 放 `steps`、if_ok 放 `lazy_steps`、optional 只记 `skipped_slots`，并给 `structured_market_data` 传 `sections=`。
+5. **执行**：`executor.py` 先跑 must 批（时点/实体前置 + 数据类并行，结构不变），再由 `sufficiency.py` 判定是否补跑惰性步骤；`evidence_is_sufficient`（行情+财务都已到手）时跳过资讯/联网类 if_ok 步骤。`GENERAL_CHAT_LAZY_TOOLS=0` 可回退全量执行。失败结果带 `hint`（替代路径），并入 gaps。
+6. **证据聚合与合成**：`evidence.py`（条目带 `slot`/`as_of`/`grade`）→ `prompts.py`；`manual.py` 按 `answer_shape` 按需注入 `skills/个股分析/` 手册（`quick_quote`/`chat` 不注入）；advisor 的 prompt 前置 `scoring_context.py` 生成的确定性评分卡与目标价。
+7. **合规**：`disclaimer.py` 在流出口幂等补齐免责声明，不依赖 prompt。
+
+WS 层把事件映射为 `chat.delta/trace/tool_start/tool_result/tool_retry/evidence/recommendation/done`，`session.resume` 按 `seq` 断线续传；篇幅由 `agents/text_truncation.py` 控制在自然边界。`GENERAL_CHAT_PIPELINE` 仅支持 `v1`/`v2`，`core` 分支已下线（不经过本管道，会造成链路不一致）。
 
 ### 4. 股票对话 + 协调者调度
 
@@ -76,6 +86,15 @@ scripts/build_exe.py    PyInstaller 打包；run_exe.py 一体化运行入口
 1. **数据层**（`report_service`）：14 个块 = 宏观/行情/K线/指标/财务/三大报表/资金流/股东/主营/股权事件/机构研究/同业对比/业绩预告/资讯。行情类按 as_of 当日复用，季度级按报告期（quarter_key）复用；新增数据入口时加进 `_FETCHERS` 并确认 `_period_of` 能提取报告期。
 2. **决策层**（`report_job_service._build_decision_set`）：评分卡 + 目标价 + 风险门，全部代码计算。评分卡复用 `agents/langchain_runtime/deep_research/scoring.py`（6 维权重与口径见模块 docstring）。缺失维度不计入总分，总分按有效权重折算回百分制并输出 `coverage_pct`；覆盖率 <60% 时档位封顶「中性」，风险门同步禁止买入类结论。估值维度优先用同行业中位（`peers` 块），无同业数据才回退绝对 PE。
 3. **写作层**（`report_analysis_service` + `report_prompts`）：按 Step 0-8 + 第 9 章分 10 章调 LLM，只写分析不改数字。单章失败记入 `failed` 不影响其它章；全部失败返回 None，报告降级为纯数据版并在页面标注。推理模型需留足 `max_tokens`（当前 100000，只约束上限不计费；空正文同额度重试一次），且必须流式累积——非流式 invoke 在思考链吃满额度时会返回空 content。
+
+### 7. 推荐与买入建议
+
+`general_chat/router.py` 判为 `recommend` 时 → `agents/langchain_runtime/tools/recommend.py`（提取行业词与 PE/ROE 条件）→ `services/recommend_service.py`：
+
+- `recommend_stocks()`：`screener_service.screen_stocks()` 取候选池（**不新增数据源、不另开线程池**，复用全局限速队列）→ 把归一化字段映射成 `quote`/`metrics` 调 `deep_research/scoring.py` 的 `compute_score_card` 打分 → 覆盖率 <60% 的候选剔除 → top-N。条件解析失败时退回全市场快照并在 `degraded` 说明原因。
+- `build_buy_advice()`：`market_service.get_stock_history(code, days=30)` → ATR(14)/MA20/BOLL 计算建议区间、仓位（风险偏好映射且受 `max_position` 约束）、止损、持有周期。日K 不足 20 根时**只给观察条件、不给区间**。
+- 出口：pipeline 发 `{"type": "recommendation"}`（WS 侧由 `chat.{type}` 兜底映射为 `chat.recommendation`），前端 `ChatRecommendation.vue` 渲染；卡片免责文案取自事件 payload，不在前端硬编码第二份。
+- 近似回测：`scripts/backtest_recommend.py`（`--save` 落 `quality_check_results`）。无历史快照，存在前视偏差，仅用于发现明显异常。
 
 ## 构建与开发命令
 
@@ -102,7 +121,7 @@ docker compose up -d                       # 前端 8080 / 后端 8000 / Postgre
 ```
 
 - `agents/tests/test.py` 是需要 yfinance 的手工脚本，不在 pytest 采集范围内，勿放进 `backend/tests/`。
-- 测试基线（现状）：210 passed / 3 failed。已知既有失败分布于 `test_agent_core_runtime.py`（工具注册表选择契约）与 `test_langchain_runtime.py`（structured_market_data 格式化 ×2）——修复前不要把它们误判为本次改动引入的回归。规划器回归集在 `backend/tests/test_planner_regression.py`（用例数据在 `agents/tests/planner_regression_cases.py`，不依赖 LLM）。
+- 测试基线（现状）：263 passed / 3 failed（阶段 7 新增 `test_stage7_router.py` 26 例、`test_stage7_pipeline.py` 23 例）。已知既有失败分布于 `test_agent_core_runtime.py`（工具注册表选择契约）与 `test_langchain_runtime.py`（structured_market_data 格式化 ×2）——修复前不要把它们误判为本次改动引入的回归。规划器回归集在 `backend/tests/test_planner_regression.py`（用例数据在 `agents/tests/planner_regression_cases.py`，不依赖 LLM）。
 
 ## 编码风格与命名约定
 

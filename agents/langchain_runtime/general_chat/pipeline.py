@@ -10,15 +10,18 @@ from typing import Iterator
 from agents.langchain_runtime.advisor import run_advisor
 from agents.langchain_runtime.context import compact_history
 from agents.langchain_runtime.core.slots import slot_label
+from agents.langchain_runtime.disclaimer import DISCLAIMER_TEXT, disclaimer_delta, has_disclaimer
 from agents.langchain_runtime.event_adapter import final_text_from_result
 from agents.langchain_runtime.llm_factory import create_chat_model, resolve_llm_settings
 from agents.langchain_runtime.observability import llm_done_event, llm_error_event, llm_start_event, start_timer
 from agents.langchain_runtime.tools.buffett import buffett_query
 from agents.langchain_runtime.tools.current_time import current_time_query
 from agents.langchain_runtime.tools.mx_search import mx_search_query
+from agents.langchain_runtime.tools.recommend import recommend_query
 from agents.langchain_runtime.tools.structured_stock_data import structured_market_data_query
 from agents.langchain_runtime.tools.tavily_search import tavily_search_query
 
+from .entities import StockEntity, detect_known_stock_mentions, extract_stock_codes
 from .entity_resolution import lookup_stock_candidates, resolve_stock_candidates
 from .evidence import (
     EvidenceItem,
@@ -29,25 +32,52 @@ from .evidence import (
     format_web_sources_for_chat,
 )
 from .executor import execute_tool_plan
+from .manual import load_manual
 from .planner import plan_general_chat
 from .prompts import FINAL_ANSWER_PROMPT
+from .router import ROUTE_MIN_CONFIDENCE, route_message
 from .sentiment import run_sentiment_on_evidence
 from .tool_plan import build_tool_plan
 
 
 GENERAL_CHAT_EXTRA_BODY = {"enable_thinking": False}
 
+# #24：闲聊/概念直答时的证据占位，明确禁止编造实时数据
+DIRECT_ANSWER_CONTEXT = (
+    "## Evidence Context\n"
+    "本次问题不需要外部数据，请基于通用金融知识回答。\n"
+    "不要编造实时行情、最新财务数据或新闻；若需要具体数值，说明需要用户提供标的或代码。"
+)
+
+# 指代词：命中且当前句无明确标的时，继承会话标的
+_ANAPHORA_TERMS = ("它", "这只", "这个股票", "该股", "那基金", "这个板块", "上面那只", "刚才那只")
+# "其它/其他" 含 "它"，先剔除再判断指代
+_ANAPHORA_EXCLUDE = ("其它", "其他", "它人")
+
 
 def general_chat_stream(
     user_message: str,
     history: list | None = None,
     selected_tools: list[str] | None = None,
+    session_entity: StockEntity | None = None,
 ) -> Iterator[dict]:
     """Run the semantic general chat pipeline and emit existing NDJSON-compatible events."""
     history = history or []
     selected_tools = selected_tools or []
     effective_message = _resolve_clarification_selection(user_message, history)
+    effective_message, inherited_label = _apply_session_reference(
+        effective_message, session_entity or _entity_from_history(history)
+    )
     yield {"type": "status", "stage": "planning", "content": "正在判断是否需要工具...\n"}
+
+    route = route_message(effective_message)
+    yield _trace_route(route)
+    if route.kind == "recommend" and route.confidence >= ROUTE_MIN_CONFIDENCE:
+        yield from _stream_recommendation(effective_message, history)
+        return
+    if route.needs_tools is False and route.confidence >= ROUTE_MIN_CONFIDENCE:
+        yield from _stream_direct_answer(effective_message, history)
+        return
 
     decision = plan_general_chat(effective_message, _history_for_planner(history), selected_tools=selected_tools)
     yield _trace_intent(decision)
@@ -56,7 +86,7 @@ def general_chat_stream(
         if decision.target_type == "single_stock"
         else _empty_resolution()
     )
-    yield _trace_entity_resolution(resolution)
+    yield _trace_entity_resolution(resolution, inherited_label=inherited_label)
     if resolution.needs_clarification:
         yield {"type": "status", "stage": "clarification_needed", "content": "需要确认股票标的。\n"}
         yield {"type": "delta", "content": resolution.clarification}
@@ -110,13 +140,130 @@ def general_chat_stream(
 
     yield _evidence_event(evidence, unresolved_gaps)
     yield {"type": "status", "stage": "evidence_merge", "content": "正在生成综合回答...\n"}
-    yield from _stream_final_answer(effective_message, history, evidence_context)
+    answer_parts: list[str] = []
+    for event in _stream_final_answer(
+        effective_message,
+        history,
+        evidence_context,
+        answer_shape=decision.answer_shape,
+        dims=[slot.id for slot in decision.slots],
+    ):
+        if event.get("type") == "delta":
+            answer_parts.append(event.get("content") or "")
+        yield event
     source_text = format_web_sources_for_chat(evidence)
     gap_text = format_data_gaps_for_chat([], unresolved_gaps)
     if source_text:
         yield {"type": "delta", "content": f"\n\n{source_text}"}
     if gap_text:
         yield {"type": "delta", "content": f"\n\n{gap_text}"}
+    # #30：免责声明在出口强制补齐，不依赖模型是否遵守 prompt
+    if not has_disclaimer("".join(answer_parts)):
+        yield {"type": "delta", "content": disclaimer_delta()}
+
+
+def _stream_recommendation(message: str, history: list) -> Iterator[dict]:
+    """#27/#29：推荐意图走推荐引擎，先发结构化候选，再生成自然语言解读。"""
+    yield {"type": "status", "stage": "recommend", "content": "正在筛选候选标的...\n"}
+    try:
+        result = recommend_query(message, limit=5)
+    except Exception as exc:
+        yield {"type": "delta", "content": f"推荐引擎暂不可用：{exc}。请提供板块名称或财务条件后重试。"}
+        yield {"type": "delta", "content": disclaimer_delta()}
+        return
+
+    candidates = result.get("candidates") or []
+    if not candidates:
+        reason = result.get("degraded") or "未筛出满足条件的标的"
+        yield {"type": "delta", "content": f"本轮未筛出候选：{reason}。可以放宽估值或 ROE 条件后重试。"}
+        yield {"type": "delta", "content": disclaimer_delta()}
+        return
+
+    yield {
+        "type": "recommendation",
+        "as_of": result.get("as_of"),
+        "universe_size": result.get("universe_size"),
+        "filters_applied": result.get("filters_applied") or [],
+        "degraded": result.get("degraded") or "",
+        "candidates": candidates,
+        "disclaimer": DISCLAIMER_TEXT,
+    }
+    yield _trace_event(
+        "recommend",
+        "推荐候选",
+        [f"{item['name']}({item['code']}) 评分 {item['score']}" for item in candidates],
+        {"candidates": candidates, "as_of": result.get("as_of")},
+    )
+
+    context = _format_recommendation_context(candidates, result)
+    answer_parts: list[str] = []
+    for event in _stream_final_answer(
+        message, history, context, answer_shape="stock_analysis", dims=["quote", "financial", "advisor"]
+    ):
+        if event.get("type") == "delta":
+            answer_parts.append(event.get("content") or "")
+        yield event
+    if not has_disclaimer("".join(answer_parts)):
+        yield {"type": "delta", "content": disclaimer_delta()}
+
+
+def _format_recommendation_context(candidates: list[dict], result: dict) -> str:
+    lines = [
+        "## Evidence Context",
+        "以下候选由后端推荐引擎确定性算分（分数不可改写），只能在此基础上解释，不得新增标的。",
+        f"筛选条件: {'；'.join(result.get('filters_applied') or []) or '无'}",
+        f"候选池: {result.get('universe_size') or 0} 只；数据时点: {result.get('as_of') or '未知'}",
+    ]
+    for idx, item in enumerate(candidates, start=1):
+        lines.append(f"\n### {idx}. {item['name']}({item['code']}) 评分 {item['score']}/100（{item['tier']}）")
+        lines.append(f"coverage: {item['coverage_pct']}%")
+        lines.append("reasons:")
+        lines.extend(f"- {reason}" for reason in item.get("reasons") or [])
+        lines.append("risks:")
+        lines.extend(f"- {risk}" for risk in item.get("risks") or [])
+        if item.get("data_gaps"):
+            lines.append(f"data_gaps: {', '.join(item['data_gaps'])}")
+    return "\n".join(lines)
+
+
+def _trace_route(route) -> dict:
+    return _trace_event(
+        "route",
+        "意图路由",
+        [
+            f"类型: {route.kind}",
+            f"置信度: {route.confidence:.2f}",
+            f"依据: {route.reason}",
+        ],
+        {
+            "kind": route.kind,
+            "needs_tools": route.needs_tools,
+            "confidence": route.confidence,
+            "reason": route.reason,
+        },
+    )
+
+
+def _stream_direct_answer(message: str, history: list) -> Iterator[dict]:
+    """#24 直答：跳过 planner 与工具链，仅做一次合成。"""
+    answer_parts: list[str] = []
+    for event in _stream_final_answer(message, history, DIRECT_ANSWER_CONTEXT, answer_shape="chat"):
+        if event.get("type") == "delta":
+            answer_parts.append(event.get("content") or "")
+        yield event
+    if not has_disclaimer("".join(answer_parts)):
+        yield {"type": "delta", "content": disclaimer_delta()}
+
+
+def _entity_from_history(history: list) -> StockEntity | None:
+    """会话记录未落标的时，从历史用户消息回退推断最近提到的代码。"""
+    for item in reversed(history or []):
+        if not isinstance(item, dict) or item.get("role") != "user":
+            continue
+        codes = extract_stock_codes(str(item.get("content") or ""))
+        if codes:
+            return StockEntity(code=codes[0], confidence=0.7, source="history_inherit")
+    return None
 
 
 def _trace_event(stage: str, title: str, items: list[str], payload: dict) -> dict:
@@ -183,7 +330,7 @@ def _trace_intent(decision) -> dict:
     )
 
 
-def _trace_entity_resolution(resolution) -> dict:
+def _trace_entity_resolution(resolution, inherited_label: str = "") -> dict:
     entities = [
         {"code": item.code, "name": item.name, "confidence": item.confidence, "source": item.source}
         for item in resolution.entities
@@ -201,6 +348,8 @@ def _trace_entity_resolution(resolution) -> dict:
     labels = [f"{item['name']}({item['code']}) 置信度 {item['confidence']:.2f}" for item in entities]
     if not labels and candidates:
         labels = [f"候选: {item['name']}({item['code']}) 置信度 {item['confidence']:.2f}" for item in candidates[:5]]
+    if inherited_label:
+        labels = [f"继承会话标的: {inherited_label}", *labels]
     return _trace_event(
         "entity_resolution",
         "股票解析",
@@ -210,13 +359,17 @@ def _trace_entity_resolution(resolution) -> dict:
             "candidates": candidates,
             "needs_clarification": resolution.needs_clarification,
             "gaps": resolution.gaps,
+            "inherited_from_session": bool(inherited_label),
         },
     )
 
 
 def _trace_tool_plan(plan) -> dict:
     tools = [step.tool for step in plan.steps]
+    lazy_tools = [step.tool for step in plan.lazy_steps]
     items = [f"{step.tool}: {step.reason}" for step in plan.steps]
+    if lazy_tools:
+        items.append(f"惰性候选（证据足够则跳过）: {', '.join(lazy_tools)}")
     if plan.skipped_slots:
         items.append(f"本轮跳过槽位: {', '.join(slot_label(slot) for slot in plan.skipped_slots)}")
     if plan.gaps:
@@ -227,7 +380,9 @@ def _trace_tool_plan(plan) -> dict:
         items or ["无需调用外部工具"],
         {
             "tools": tools,
+            "lazy_tools": lazy_tools,
             "steps": [step.model_dump() for step in plan.steps],
+            "lazy_steps": [step.model_dump() for step in plan.lazy_steps],
             "gaps": plan.gaps,
             "slot_gaps": [gap.model_dump() for gap in plan.slot_gaps],
             "skipped_slots": plan.skipped_slots,
@@ -269,6 +424,8 @@ def _tool_progress_trace(item: dict) -> dict:
         content = f"正在执行 {tool}…"
     elif name == "tool_call_completed":
         content = f"{tool} 完成（{item.get('duration_ms', 0)}ms）"
+    elif name == "tool_call_skipped":
+        content = f"跳过 {tool}：{item.get('reason') or '前序证据已足够'}"
     else:
         content = f"{tool} 失败: {item.get('error') or '未知错误'}"
     return {"type": "trace", "stage": name, "title": "工具执行", "content": content, "payload": item}
@@ -385,6 +542,25 @@ def _resolve_clarification_selection(user_message: str, history: list) -> str:
     return selected_label
 
 
+def _apply_session_reference(message: str, session_entity: StockEntity | None) -> tuple[str, str]:
+    """#25：指代句补全会话标的，返回（补全后文本, 继承的标的标签）。
+
+    只在当前句完全没有明确标的时才继承，避免"那比亚迪呢"被接到上一只。
+    """
+    text = (message or "").strip()
+    if not session_entity or not session_entity.code:
+        return message, ""
+    if extract_stock_codes(text) or detect_known_stock_mentions(text):
+        return message, ""
+    probe = text
+    for word in _ANAPHORA_EXCLUDE:
+        probe = probe.replace(word, "")
+    if not any(term in probe for term in _ANAPHORA_TERMS):
+        return message, ""
+    label = f"{session_entity.name}({session_entity.code})" if session_entity.name else session_entity.code
+    return f"{label} {text}", label
+
+
 def _is_stock_code_clarification(content: str) -> bool:
     text = content or ""
     return "无法确认" in text and ("股票代码" in text or "A 股代码" in text or "A股代码" in text)
@@ -409,13 +585,23 @@ def _previous_user_question(history: list, before_idx: int) -> str:
     return ""
 
 
-def _stream_final_answer(user_message: str, history: list, evidence_context: str) -> Iterator[dict]:
+def _stream_final_answer(
+    user_message: str,
+    history: list,
+    evidence_context: str,
+    answer_shape: str = "",
+    dims: list[str] | None = None,
+) -> Iterator[dict]:
     try:
         settings = resolve_llm_settings(temperature=0.3, max_tokens=100000)
         yield llm_start_event("chat.general.pipeline", settings)
         started_at = start_timer()
         messages = [{"role": "system", "content": FINAL_ANSWER_PROMPT}]
         messages.extend(compact_history(history, profile="wide"))
+        # #42：按回答形态按需注入方法论手册，quick_quote/chat 不注入
+        manual = load_manual(answer_shape, dims or [])
+        if manual:
+            messages.append({"role": "system", "content": f"## 分析方法论\n{manual}"})
         messages.append({"role": "system", "content": evidence_context})
         messages.append({"role": "user", "content": user_message})
 
