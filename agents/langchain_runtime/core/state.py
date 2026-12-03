@@ -104,6 +104,9 @@ class EvidenceItem(BaseModel):
     relevance: str = "medium"
     confidence: float = Field(default=0.7, ge=0.0, le=1.0)
     gaps: list[str] = Field(default_factory=list)
+    # 证据归因：哪个槽位要的、什么时候采集的（前端折叠块展示来源与时点）
+    slot: str = ""
+    as_of: str = ""
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 

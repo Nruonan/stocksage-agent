@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeoutError
+from time import perf_counter
 from typing import Callable
 from agents.text_truncation import truncate_at_natural_boundary
 
@@ -11,7 +12,7 @@ from .tool_plan import ToolPlanResult, ToolStep
 
 
 ToolFunc = Callable[[str], str]
-
+ToolEventHandler = Callable[[dict], None]
 CATEGORY_BY_TOOL = {
     "current_time": "time",
     "stock_resolver": "entity",
@@ -45,12 +46,14 @@ def execute_tool_plan(
     plan: ToolPlanResult,
     user_message: str,
     tool_funcs: dict[str, ToolFunc],
+    on_event: ToolEventHandler | None = None,
 ) -> list[ToolExecutionResult]:
+    """按计划的阶段顺序执行工具；`on_event` 收到每次工具开始/结束的实时事件。"""
     results: list[ToolExecutionResult] = []
 
     for step in plan.steps:
         if step.tool in {"current_time", "stock_resolver"}:
-            results.append(_execute_step(step, user_message, tool_funcs, results))
+            results.append(_run_step(step, user_message, tool_funcs, results, on_event))
 
     parallel_steps = [
         step for step in plan.steps if step.tool in {"structured_market_data", "structured_stock_data", "mx_data", "mx_search", "tavily_search"}
@@ -59,7 +62,7 @@ def execute_tool_plan(
         max_workers = max(1, min(len(parallel_steps), 3))
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = {
-                pool.submit(_execute_step, step, user_message, tool_funcs, results): step.tool
+                pool.submit(_run_step, step, user_message, tool_funcs, results, on_event): step.tool
                 for step in parallel_steps
             }
             for future in as_completed(futures):
@@ -67,7 +70,7 @@ def execute_tool_plan(
 
     if plan.needs_sentiment_analysis:
         results.append(
-            _execute_step(
+            _run_step(
                 ToolStep(
                     tool="sentiment_ai",
                     reason="基于已获取的新闻、公告、研报和行业 evidence 做舆情分析。",
@@ -75,14 +78,44 @@ def execute_tool_plan(
                 user_message,
                 tool_funcs,
                 results,
+                on_event,
             )
         )
 
     for step in plan.steps:
         if step.tool in {"advisor", "buffett"}:
-            results.append(_execute_step(step, user_message, tool_funcs, results))
+            results.append(_run_step(step, user_message, tool_funcs, results, on_event))
 
     return results
+
+
+def _run_step(
+    step: ToolStep,
+    user_message: str,
+    tool_funcs: dict[str, ToolFunc],
+    previous_results: list[ToolExecutionResult],
+    on_event: ToolEventHandler | None = None,
+) -> ToolExecutionResult:
+    """执行单个步骤，并在开始/结束各推一次事件。"""
+    _emit(on_event, {"name": "tool_call_started", "tool": step.tool, "reason": step.reason})
+    started = perf_counter()
+    result = _execute_step(step, user_message, tool_funcs, previous_results)
+    _emit(
+        on_event,
+        {
+            "name": "tool_call_completed" if result.status == "ok" else "tool_call_failed",
+            "tool": step.tool,
+            "status": result.status,
+            "error": result.error,
+            "duration_ms": max(0, int((perf_counter() - started) * 1000)),
+        },
+    )
+    return result
+
+
+def _emit(on_event: ToolEventHandler | None, event: dict) -> None:
+    if on_event is not None:
+        on_event(event)
 
 
 def _execute_step(
