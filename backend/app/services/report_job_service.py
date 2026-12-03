@@ -149,7 +149,7 @@ def _execute_job(job_id: int, code: str, name: str, style: str, reuse: bool) -> 
             raise RuntimeError(f"所有章节采集失败: {summary['failed']}")
 
         # 评分卡：深通道三件套可用时直接复用（快照数据喂给确定性算分）
-        score_card = _build_score_card(snapshot)
+        score_card = _build_score_card(snapshot, code)
 
         _run_async(_update_job(job_id, status="rendering", stage="渲染报告", progress=92))
         rendered = report_renderer.render_report_html(snapshot, score_card=score_card)
@@ -200,7 +200,20 @@ async def _mark_failed(job_id: int, message: str) -> None:
         await session.commit()
 
 
-def _build_score_card(snapshot: dict) -> dict | None:
+def _fetch_profile_for_score(code: str) -> dict:
+    """公司概况只喂「信息完整度」维度，取不到按缺失处理，不影响其它维度。"""
+    if not code:
+        return {}
+    try:
+        from app.services import akshare_service
+
+        return akshare_service.stock_profile(code)
+    except Exception as exc:
+        logger.warning("评分卡公司概况缺失（%s）: %s", code, exc)
+        return {}
+
+
+def _build_score_card(snapshot: dict, code: str = "") -> dict | None:
     """用快照数据跑确定性评分卡（deep_research.scoring），失败返回 None。"""
     try:
         from agents.langchain_runtime.deep_research import compute_score_card
@@ -209,12 +222,17 @@ def _build_score_card(snapshot: dict) -> dict | None:
         financial = blocks.get("financial") or {}
         quote_block = blocks.get("quote") or {}
         indicator_block = blocks.get("indicators") or {}
+        flow_block = blocks.get("fund_flow") or {}
         quote_rows = ((quote_block.get("data") or {}).get("rows") or [{}])
         signals = (indicator_block.get("data") or {}).get("signals") or []
+        # 资金面优先用主力资金明细，采集失败（如限流）时由评分卡回退换手率
+        fund_flow = (flow_block.get("data") or {}).get("rows") or []
         return compute_score_card(
             financial=financial.get("data") or {},
             quote=quote_rows[0] if quote_rows else {},
             signals=signals,
+            profile=_fetch_profile_for_score(code),
+            fund_flow=fund_flow,
         )
     except Exception as exc:
         logger.warning("评分卡计算失败（报告中省略该章节）: %s", exc)

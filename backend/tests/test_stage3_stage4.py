@@ -194,6 +194,27 @@ def test_score_card_full_and_missing():
     assert {"ROE", "净利润增速"} <= set(empty["missing"])
 
 
+def test_capital_dimension_uses_fund_flow_direction():
+    """有资金流明细时按主力净流入方向打分（不再只看换手率）。"""
+    inflow = [{"主力净流入-净占比": 4.0}] * 20
+    outflow = [{"主力净流入-净占比": -4.0}] * 20
+    # 换手率同为 0.17%（大盘蓝筹常态），资金方向不同得分必须拉开
+    low = compute_score_card(quote={"换手率": 0.17}, fund_flow=outflow)["dimensions"]["capital"]
+    high = compute_score_card(quote={"换手率": 0.17}, fund_flow=inflow)["dimensions"]["capital"]
+    assert high["score"] >= 7
+    assert low["score"] <= 2
+    assert "主力净流入净占比均值" in high["basis"]
+
+
+def test_capital_dimension_turnover_fallback_not_zero():
+    """资金流缺失时回退换手率分段：低换手蓝筹不再直接 0 分。"""
+    low_turnover = compute_score_card(quote={"换手率": 0.17})["dimensions"]["capital"]
+    mid_turnover = compute_score_card(quote={"换手率": 3.0})["dimensions"]["capital"]
+    assert low_turnover["score"] >= 2
+    assert mid_turnover["score"] > low_turnover["score"]
+    assert "分段映射" in low_turnover["basis"]
+
+
 def test_score_num_and_ratio_conventions():
     assert score_num("1,234.56") == 1234.56
     assert score_num(None) is None

@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
+from agents.langchain_runtime.deep_research.scoring import MIN_TIER_COVERAGE
+
 _BUY_WORDS = ("建议买入", "可以买入", "买入", "强烈推荐", "重仓")
 _BEARISH_SIGNALS = {"MACD死叉", "KDJ死叉", "RSI超买", "均线空头排列"}
 
@@ -92,7 +94,7 @@ def build_risk_conditions(
 
     # 结论裁决：风险条件里 hard=True 表示「前置条件不满足」，才禁止买入类结论。
     # 止损位/技术结构/基本面阈值是**监测条件**（hard=False），当前未触发不影响出结论；
-    # 真正拦截的是：证据不足、目标价不可算、评分过低。
+    # 真正拦截的是：证据不足、目标价不可算、评分过低、评分卡数据覆盖不足。
     hard_failures = [c for c in conditions if c.get("hard")]
     can_buy = not hard_failures
     reasons: list[str] = [c.get("name", "") for c in hard_failures]
@@ -103,6 +105,11 @@ def build_risk_conditions(
     if can_buy and total is not None and total < 45:
         can_buy = False
         reasons.append(f"综合评分 {total} 低于 45 分")
+    # 缺失维度已不计入总分，覆盖率过低时总分样本不足，不允许给买入类结论
+    coverage = score_card.get("coverage_pct")
+    if can_buy and coverage is not None and coverage < MIN_TIER_COVERAGE:
+        can_buy = False
+        reasons.append(f"评分卡数据覆盖率仅 {coverage}%（需 ≥{MIN_TIER_COVERAGE}%），样本不足以支撑买入类结论")
 
     return {
         "conditions": conditions,

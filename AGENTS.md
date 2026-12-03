@@ -69,7 +69,7 @@ scripts/build_exe.py    PyInstaller 打包；run_exe.py 一体化运行入口
 
 ### 6. 个股深度报告（模板化研报，非 LLM）
 
-`POST /api/v1/report/jobs` → `api/report.py` → `services/report_job_service.py`（并发 2 线程池 + 同股票同日去重）→ `services/report_service.py` 采集 11 章节聚合 ReportSnapshot（落 `data/reports/{code}/{as_of}.json`）→ `services/report_renderer.py` + `templates/report/report.html.j2` 渲染 HTML（落 `outputs/reports/`）。前端 `StockAnalysis.vue` 深度报告 Tab 轮询 `GET /report/jobs/{id}` 进度。评分卡复用 `agents/langchain_runtime/deep_research/scoring.py`（确定性算分，LLM 不参与）。增量刷新：行情类章节按 as_of 当日复用，财务/报表/股东/主营/股权/机构等季度级章节按报告期（quarter_key）复用；新增报告数据入口时加进 `report_service._FETCHERS` 并确认 `_period_of` 能提取报告期。
+`POST /api/v1/report/jobs` → `api/report.py` → `services/report_job_service.py`（并发 2 线程池 + 同股票同日去重）→ `services/report_service.py` 采集 11 章节聚合 ReportSnapshot（落 `data/reports/{code}/{as_of}.json`）→ `services/report_renderer.py` + `templates/report/report.html.j2` 渲染 HTML（落 `outputs/reports/`）。前端 `StockAnalysis.vue` 深度报告 Tab 轮询 `GET /report/jobs/{id}` 进度。评分卡复用 `agents/langchain_runtime/deep_research/scoring.py`（确定性算分，LLM 不参与；6 维权重与口径见模块 docstring）。缺失维度不计入总分，总分按有效权重折算回百分制并输出 `coverage_pct`；覆盖率 <60% 时档位封顶「中性」，风险门同步禁止买入类结论。模板化研报的公司概况不落快照，由 `report_job_service._fetch_profile_for_score()` 单独取，只喂「信息完整度」维度。增量刷新：行情类章节按 as_of 当日复用，财务/报表/股东/主营/股权/机构等季度级章节按报告期（quarter_key）复用；新增报告数据入口时加进 `report_service._FETCHERS` 并确认 `_period_of` 能提取报告期。
 
 ## 构建与开发命令
 

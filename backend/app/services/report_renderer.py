@@ -160,19 +160,29 @@ def _statements_view(block: dict | None) -> list[dict]:
 
 
 def _fund_flow_view(block: dict | None) -> dict:
-    if not block or block.get("error") or not block.get("data"):
+    """资金流章节视图。块存在但采集失败时带上原因，报告里显式标注「本节暂缺」。"""
+    if not block:
         return {"available": False}
+    if not block.get("data"):
+        raw = str(block.get("error") or "").strip()
+        if "限流" in raw or "熔断" in raw:
+            reason = "东方财富资金流接口触发限流，稍后重新生成即可补齐"
+        else:
+            reason = raw[:80] or "未采集到该标的的资金流数据"
+        return {"available": False, "reason": reason}
     rows = block["data"].get("rows") or []
     if not rows:
-        return {"available": False}
+        return {"available": False, "reason": "接口未返回该标的的资金流明细"}
     recent = rows[-20:]
+    # 「主力净流入-净额」不含「金额/资金」等关键词，units 规则匹配不到，这里按后缀显式换算
+    money_fields = tuple(k for k in rows[-1] if str(k).endswith("-净额"))
     return {
         "available": True,
         "dates": [str(r.get("日期") or "") for r in recent],
         # 图表需要数值，保持原始量级（轴标签按「亿」格式化）
         "main_net": [r.get("主力净流入-净额") for r in recent],
         "main_pct": [r.get("主力净流入-净占比") for r in recent],
-        "rows": [_humanize_row(r) for r in rows[-5:]],
+        "rows": [_humanize_row(r, money=money_fields) for r in rows[-5:]],
     }
 
 
@@ -332,6 +342,7 @@ def _score_card_view(score_card: dict | None) -> dict | None:
         DIMENSION_LABELS = {}
     dimensions = []
     for key, dim in (score_card.get("dimensions") or {}).items():
+        status = dim.get("status") or "ok"
         dimensions.append(
             {
                 "key": key,
@@ -339,11 +350,16 @@ def _score_card_view(score_card: dict | None) -> dict | None:
                 "score": dim.get("score", 0),
                 "weight": dim.get("weight", 0),
                 "basis": dim.get("basis", ""),
+                "status": status,
+                "status_tag": {"missing": "数据缺失", "proxy": "代理指标"}.get(status, ""),
             }
         )
     return {
         "total": score_card.get("total"),
         "tier": score_card.get("tier") or score_card.get("grade") or "",
+        "available_weight": score_card.get("available_weight"),
+        "coverage_pct": score_card.get("coverage_pct"),
+        "tier_capped": score_card.get("tier_capped"),
         "dimensions": dimensions,
         "missing": score_card.get("missing") or [],
     }
