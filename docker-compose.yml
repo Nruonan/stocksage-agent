@@ -1,21 +1,28 @@
 # =========================================================================
 # 智能股票分析助手 — Docker Compose 编排文件
-# 
-# 启动: docker compose up -d
+#
+# 启动: ./deploy.sh          （推荐，含前置检查与健康等待）
+#       docker compose up -d --build
 # 停止: docker compose down
-# 查看日志: docker compose logs -f
+# 日志: docker compose logs -f backend
+#
+# 配置来源：同目录 .env（既用于后端环境变量，也用于本文件的 ${VAR} 插值）
+# 可选覆盖项：POSTGRES_PASSWORD / WEB_PORT / API_PORT
 # =========================================================================
 
 services:
+  # =========================================================================
+  # PostgreSQL — 业务数据持久化
+  # 仅容器内网访问，不映射宿主机端口（需调试时临时加 "127.0.0.1:5432:5432"）
+  # =========================================================================
   postgres:
     image: postgres:16-alpine
     container_name: stock-analyzer-postgres
     environment:
       - POSTGRES_DB=stocksage
       - POSTGRES_USER=stocksage
-      - POSTGRES_PASSWORD=stocksage
-    ports:
-      - "5432:5432"
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-stocksage}
+      - TZ=Asia/Shanghai
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -24,10 +31,16 @@ services:
       timeout: 5s
       retries: 5
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # =========================================================================
   # Redis — 日K / 分时线二级缓存（L2）
   # 只做缓存，不持久化：重启后由 akshare 重新拉取，避免磁盘与内存双重维护。
+  # 仅容器内网访问，不映射宿主机端口。
   # =========================================================================
   redis:
     image: redis:7-alpine
@@ -42,44 +55,65 @@ services:
       - 256mb
       - --maxmemory-policy
       - allkeys-lru
-    ports:
-      - "6379:6379"
+    environment:
+      - TZ=Asia/Shanghai
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 3s
       retries: 5
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # =========================================================================
   # 后端服务 — FastAPI
+  # 数据卷：data（缓存/记忆/报告快照）、outputs（深度报告 HTML 产物）
+  # 这两项不挂载会在容器重建后全部丢失。
   # =========================================================================
   backend:
     build:
       context: .
       dockerfile: backend/Dockerfile
     container_name: stock-analyzer-backend
+    env_file:
+      - .env
+    environment:
+      - PYTHONUNBUFFERED=1
+      - TZ=Asia/Shanghai
+      - DATA_DIR=/app/data
+      # 覆盖 .env 中的本地 DATABASE_URL，指向 compose 内网
+      - DATABASE_URL=postgresql+asyncpg://stocksage:${POSTGRES_PASSWORD:-stocksage}@postgres:5432/stocksage
+      - CACHE_BACKEND=redis
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_DB=0
+    volumes:
+      - ./data:/app/data
+      - ./outputs:/app/outputs
     ports:
-      - "8000:8000"
+      # 仅本机可访问，供宿主机 curl / 调试；对外统一走 frontend 的 80
+      - "127.0.0.1:${API_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
-    environment:
-      - PYTHONUNBUFFERED=1
-      - DATABASE_URL=postgresql+asyncpg://stocksage:stocksage@postgres:5432/stocksage
-      - CACHE_BACKEND=redis
-      - REDIS_HOST=redis
-      - REDIS_PORT=6379
-      - REDIS_DB=0
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/system/health')"]
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 10s
+      start_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # =========================================================================
   # 前端服务 — Nginx + Vue3 SPA
@@ -90,10 +124,18 @@ services:
       dockerfile: frontend/Dockerfile
     container_name: stock-analyzer-frontend
     ports:
-      - "8080:80"
+      - "${WEB_PORT:-8080}:80"
+    environment:
+      - TZ=Asia/Shanghai
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   postgres_data:

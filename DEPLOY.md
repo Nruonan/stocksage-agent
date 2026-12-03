@@ -109,21 +109,42 @@ cd frontend && npm run build
 
 ```
 智能股票分析器/
-├── backend/           # 后端 FastAPI
+├── backend/                       # 后端 FastAPI
 │   └── Dockerfile
-├── frontend/          # 前端 Vue3
+├── frontend/                      # 前端 Vue3
 │   ├── Dockerfile
-│   └── nginx.conf
-├── docker-compose.yml # 服务编排
-├── .dockerignore      # 构建忽略
-└── .env               # 环境变量
+│   └── nginx.conf                 # SPA + API 反代（含 WebSocket 与流式）
+├── docker-compose.yml             # 服务编排（postgres / redis / backend / frontend）
+├── deploy.sh                      # 一键部署脚本（服务器执行）
+├── scripts/make_deploy_bundle.sh  # 生成可上传服务器的部署包（本地执行）
+├── .dockerignore                  # 构建忽略
+└── .env                           # 环境变量（同时用于 compose 插值）
 ```
 
-### 3.2 一键启动
+### 3.2 一键部署（推荐）
+
+**第一步：本地打包**
 
 ```bash
-# 确保 .env 已配置正确
-docker compose up -d
+bash scripts/make_deploy_bundle.sh
+# 产物: .local/deploy/stocksage-deploy-<时间戳>.tar.gz（约 1MB，不含 node_modules/.git/运行时数据）
+```
+
+**第二步：上传并启动**
+
+```bash
+scp .local/deploy/stocksage-deploy-*.tar.gz user@server:/opt/
+ssh user@server
+cd /opt && tar -xzf stocksage-deploy-*.tar.gz && cd stocksage
+bash deploy.sh
+```
+
+`deploy.sh` 依次完成：Docker 环境检查 → `.env` 存在性与 Key 自检 → 自动生成稳定 `JWT_SECRET_KEY`（避免容器重建后登录态失效）→ 创建 `data/`、`outputs/` → `docker compose config` 校验 → 构建启动 → 轮询后端健康检查（最长 300 秒）→ 输出访问地址。
+
+跳过脚本直接启动（`.env` 必须已存在）：
+
+```bash
+docker compose up -d --build
 ```
 
 ### 3.3 分步构建
@@ -136,7 +157,7 @@ docker build -t stock-analyzer-backend -f backend/Dockerfile .
 docker build -t stock-analyzer-frontend -f frontend/Dockerfile .
 
 # 启动 PostgreSQL（与 docker-compose.yml 默认配置保持一致）
-docker run -d -p 5432:5432 \
+docker run -d -p 127.0.0.1:5432:5432 \
   --name stock-postgres \
   -e POSTGRES_DB=stocksage \
   -e POSTGRES_USER=stocksage \
@@ -144,10 +165,14 @@ docker run -d -p 5432:5432 \
   -v stock_analyzer_postgres_data:/var/lib/postgresql/data \
   postgres:16-alpine
 
-# 运行后端
-docker run -d -p 8000:8000 \
+# 运行后端（镜像内不含密钥，环境变量由 --env-file 注入）
+docker run -d -p 127.0.0.1:8000:8000 \
   --name stock-backend \
+  --env-file .env \
   -e DATABASE_URL=postgresql+asyncpg://stocksage:stocksage@host.docker.internal:5432/stocksage \
+  -e DATA_DIR=/app/data \
+  -v "$(pwd)/data:/app/data" \
+  -v "$(pwd)/outputs:/app/outputs" \
   stock-analyzer-backend
 
 # 运行前端
@@ -160,32 +185,26 @@ docker run -d -p 8080:80 \
 
 | 服务 | 端口 | 访问地址 |
 |------|------|----------|
-| 后端 API | 8000 | http://localhost:8000/docs |
-| 前端界面 | 8080 | http://localhost:8080 |
-| Redis | 6379 | 仅容器内网访问（`docker compose` 默认映射到宿主机 6379） |
+| 前端界面 | `${WEB_PORT:-8080}` → 80 | http://server:8080 |
+| 后端 API | `127.0.0.1:${API_PORT:-8000}` → 8000 | 仅宿主机可访问，对外统一走前端 80 |
+| PostgreSQL | 不映射宿主机 | 仅容器内网 `postgres:5432` |
+| Redis | 不映射宿主机 | 仅容器内网 `redis:6379` |
 
-> Redis 只做缓存、不持久化（`--save "" --appendonly no`），容器重启后缓存自动重建。
-> 若宿主机已有 Redis 占用 6379，请修改 `docker-compose.yml` 的端口映射，或直接用
-> `CACHE_BACKEND=memory` 关闭 L2。
+> 数据库与 Redis 默认不暴露到宿主机，避免公网直连。需要本机调试时，在 `docker-compose.yml`
+> 对应服务下临时加 `ports: ["127.0.0.1:5432:5432"]`（务必绑定回环地址）。
+> 端口可通过 `.env` 中的 `WEB_PORT` / `API_PORT` 覆盖；数据库密码通过 `POSTGRES_PASSWORD` 覆盖。
+>
+> Redis 只做缓存、不持久化（`--save "" --appendonly no`），容器重启后缓存自动重建；
+> 需要关闭 L2 时设 `CACHE_BACKEND=memory`。
 
 ### 3.5 常用命令
 
 ```bash
-# 查看服务状态
-docker compose ps
-
-# 查看日志
-docker compose logs -f backend
-docker compose logs -f frontend
-
-# 重启服务
-docker compose restart
-
-# 停止并清理
-docker compose down
-
-# 重新构建并启动
-docker compose up -d --build
+bash deploy.sh            # 构建并启动（含全部前置检查）
+bash deploy.sh logs       # 跟踪后端日志
+bash deploy.sh ps         # 查看服务状态
+bash deploy.sh restart    # 重启全部服务
+bash deploy.sh down       # 停止并移除容器（保留数据卷与 data/ outputs/）
 ```
 
 ### 3.6 数据持久化
@@ -205,27 +224,20 @@ AI 分析记录与最终产物存储在 PostgreSQL：
 - `analysis_artifacts`：保存完整最终产物（通常为 Markdown）
 - `analysis_reports`：旧版报告表，仅用于兼容查询；当前 `POST /api/v1/analysis/report/{code}` 已废弃并返回 410
 
-后端本地文件数据默认写入 `DATA_DIR`，未设置时为容器内 `/app/data`：
+后端本地文件数据写入 `DATA_DIR`（compose 中固定为 `/app/data`），已通过宿主机目录挂载持久化：
 
 - `stock_cache/`：每只股票独立目录，每类数据一个 JSON 文件
 - `memory/dashboard_state.json`：每日仪表盘快照（指数/自选/热点）与自选数量
 
-> 注意：当前 `docker-compose.yml` 默认只持久化 PostgreSQL。若需要在容器重建后保留 `stock_cache` 和 `memory`，请为后端增加 `DATA_DIR` 与数据卷挂载。
+`docker-compose.yml` 已挂载两个宿主机目录，容器重建不丢数据：
 
-示例：
+| 宿主机 | 容器内 | 内容 |
+|--------|--------|------|
+| `./data` | `/app/data` | 行情缓存、仪表盘快照、报告快照 JSON |
+| `./outputs` | `/app/outputs` | 深度报告 HTML 产物、运行日志 |
 
-```yaml
-services:
-  backend:
-    environment:
-      - DATA_DIR=/app/data
-    volumes:
-      - backend_data:/app/data
-
-volumes:
-  backend_data:
-    name: stock_analyzer_backend_data
-```
+> 这两个目录必须保留，否则深度报告下载链接会 404、缓存需全量重拉。
+> 备份与迁移时直接打包这两个目录即可。
 
 ```bash
 # 查看 Volume
@@ -234,6 +246,45 @@ docker volume ls | grep stock
 # 备份数据库
 docker compose exec -T postgres pg_dump -U stocksage -d stocksage > backup.sql
 ```
+
+### 3.7 版本迭代更新
+
+**本地**：改完代码重新打包（包名带时间戳，天然区分版本）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\make_deploy_bundle.ps1
+```
+
+**上传**：
+
+```powershell
+scp "D:\py\stocksage-langchain-agent\.local\deploy\stocksage-deploy-<时间戳>.tar.gz" root@8.138.43.36:/opt/
+```
+
+**服务器**：
+
+```bash
+cd /opt/stocksage
+bash update.sh /opt/stocksage-deploy-<时间戳>.tar.gz            # 全量（后端 + 前端）
+bash update.sh /opt/stocksage-deploy-<时间戳>.tar.gz frontend   # 只改了前端，约 1-2 分钟
+bash update.sh /opt/stocksage-deploy-<时间戳>.tar.gz backend    # 只改了后端
+```
+
+更新边界：
+
+| 对象 | 行为 |
+|---|---|
+| 源码（`backend/` `agents/` `skills/` `frontend/src`） | 覆盖 |
+| `.env` | **不覆盖**，服务器上的 Key / 数据库密码 / 端口配置保留 |
+| `data/`、`outputs/` | 宿主机目录挂载，不受解压影响 |
+| PostgreSQL 数据 | docker volume，容器重建不丢 |
+
+**回滚**：服务器上保留上一个 tar.gz，用旧包再执行一次 `update.sh` 即可（镜像按旧源码重建）。
+
+**两个注意点**：
+
+- 只改 `.env` 不需要传包，直接 `docker compose up -d` 让容器以新环境变量重启。
+- 若新版本涉及数据库表结构变更（新增列/索引），`init_db()` 只建表不改表，需手工执行 `backend/scripts/` 下对应脚本。
 
 ---
 
@@ -341,7 +392,7 @@ BACKEND_PORT=9000
 | `BACKEND_PORT` | **开发 `8000`** / **exe 默认 `5174`** | 未设置环境变量时由 `config.py` 按是否冻结自动选择 |
 | `FRONTEND_PORT` | `5173` | 前端开发端口 |
 | `FRONTEND_DIR` | — | 可选：显式指定已构建的前端 `dist` 目录 |
-| `DATA_DIR` | — | 可选：文件缓存与记忆系统数据目录；默认 exe 旁或项目根下 `data`，Docker 中未挂载卷时为容器内临时数据 |
+| `DATA_DIR` | — | 可选：文件缓存与记忆系统数据目录；默认 exe 旁或项目根下 `data`；Docker 中由 compose 固定为 `/app/data` 并挂载宿主机 `./data` |
 | `DATABASE_URL` | `postgresql+asyncpg://stocksage:stocksage@localhost:5432/stocksage` | PostgreSQL 数据库连接；Docker Compose 内部使用 `postgres:5432` |
 | `BUILD_EXE` | — | 打包脚本使用：`1`/`true`/`rebuild` 时强制重建前端 |
 | `REDIS_*` | 见 `.env.example` | **预留**，当前版本未使用（`requirements.txt` 中 redis 已注释） |

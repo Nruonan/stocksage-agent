@@ -30,8 +30,20 @@ docs/
 README.md
 *.log
 
-# 环境变量（在构建时单独COPY）
-# .env 需要被COPY，不忽略
+# 运行时数据（容器内由卷挂载提供，不进构建上下文）
+data/
+outputs/
+.local/
+
+# 环境变量：镜像内不再 COPY .env，统一由 compose 的 env_file 注入
+.env
+
+# 本地工具与打包产物
+.workbuddy-ai/
+.superpowers/
+.jbeval/
+dist-deploy/
+*.tar.gz
 
 # 临时文件
 tmp/

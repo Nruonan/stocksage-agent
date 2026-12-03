@@ -11,9 +11,11 @@ FROM node:20-alpine AS build
 
 WORKDIR /app
 
-# 复制依赖文件并安装
+# 复制依赖文件并安装（默认走国内镜像源，海外服务器可通过 --build-arg NPM_REGISTRY 覆盖）
+ARG NPM_REGISTRY=https://registry.npmmirror.com
 COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci || npm install
+RUN npm config set registry "$NPM_REGISTRY" && \
+    (npm ci --no-audit --no-fund || npm install --no-audit --no-fund)
 
 # 复制前端源码并构建
 COPY frontend/ ./
