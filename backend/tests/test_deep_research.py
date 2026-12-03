@@ -305,3 +305,106 @@ def test_orchestrator_llm_failure_falls_back_to_structured_summary(monkeypatch):
     assert "结构化摘要" in deltas[0]["content"]
     assert events[-1]["type"] == "telemetry"
     assert events[-1]["payload"]["llm_ok"] is False
+
+
+# ---------------------------------------------------------------------------
+# 财务数据契约适配（regression：market_service 返回 tables 结构而非 metrics，
+# 曾导致财务质量恒 0/30 → 综合评分 <45 → 风险门误判「基本面恶化」）
+# ---------------------------------------------------------------------------
+
+def test_financial_metrics_extracts_from_tables_payload():
+    from agents.langchain_runtime.deep_research.analysts import _financial_metrics
+
+    tables_payload = {
+        "success": True,
+        "tables": [
+            {
+                "fieldnames": ["报告期", "净资产收益率(ROE)"],
+                "rows": [{"报告期": "2026三季报", "净资产收益率(ROE)": "24.4700%"}],
+            }
+        ],
+    }
+    metrics = _financial_metrics(tables_payload)
+    assert metrics["净资产收益率(ROE)"] == "24.4700%"
+    # metrics 契约优先
+    assert _financial_metrics({"metrics": {"a": 1}, "tables": []}) == {"a": 1}
+    assert _financial_metrics({}) == {}
+    assert _financial_metrics(None) == {}
+
+
+def test_financial_metrics_normalizes_roe_key_aliases():
+    from agents.langchain_runtime.deep_research.analysts import _normalize_financial_metrics
+
+    normalized = _normalize_financial_metrics(
+        {"净资产收益率ROE(加权)": "24.4700%", "毛利率": 89.5}
+    )
+    assert normalized["净资产收益率(ROE)"] == "24.4700%"
+    assert normalized["毛利率"] == 89.5
+    # 标准键不受影响
+    assert _normalize_financial_metrics({"净资产收益率(ROE)": 24.47})["净资产收益率(ROE)"] == 24.47
+
+
+def test_orchestrator_tables_financial_yields_passing_risk_gate(monkeypatch):
+    """端到端回归：财务 payload 为 tables 结构时，评分卡应拿到 ROE，
+    财务质量不再恒 0/30，优质标的应能通过风险门。"""
+    from agents.langchain_runtime.deep_research.analysts import _collect_fundamental
+
+    tables_financial = {
+        "success": True,
+        "tables": [
+            {
+                "fieldnames": ["报告期", "净资产收益率(ROE)", "归属母公司净利润增长率"],
+                "rows": [{"报告期": "2026三季报", "净资产收益率(ROE)": "24.47%", "归属母公司净利润增长率": "-0.246"}],
+            }
+        ],
+    }
+
+    class _FakeMS:
+        def get_stock_quote(self, code):
+            return {"success": True, "tables": [{"rows": [{"最新价": 100.0, "市盈率-动态": 15.0, "换手率": 4.0, "涨跌幅": 1.5}]}]}
+
+        def get_stock_financial(self, code):
+            return tables_financial
+
+        def get_stock_profile(self, code):
+            return {"success": True, "tables": [{"rows": [{"行业": "白酒"}]}]}
+
+        def get_stock_indicators(self, code, days=60):
+            return {"success": True, "indicators": [{"收盘": 100.0}], "signals": [{"name": "MACD金叉", "type": "bullish"}]}
+
+    result = _collect_fundamental("600519", _FakeMS())
+    assert result["_status"] == "ok"
+    # 归一后 ROE 可读 → 证据条目带真实 ROE 值（_collect_fundamental 的证据挂在 _evidence）
+    roe_evidence = [e for e in result["_evidence"] if e["field"] == "roe"]
+    assert roe_evidence and roe_evidence[0]["value"] == 24.47
+
+    orch = _patch_pipeline(monkeypatch, [
+        AnalystResult(
+            agent="fundamental",
+            status="ok",
+            verdict="基本面数据已采集",
+            confidence=0.8,
+            evidence=result["_evidence"],
+            payload={"quote": result["quote"], "metrics": result["metrics"], "profile": result["profile"]},
+        ),
+        AnalystResult(
+            agent="technical",
+            status="ok",
+            verdict="技术面偏多",
+            confidence=0.7,
+            evidence=[],
+            payload={
+                "indicators": {"success": True, "klines": [{"收盘": p, "最高": p * 1.02, "最低": p * 0.98} for p in range(100, 160)]},
+                "signals": [{"name": "MACD金叉", "type": "bullish"}],
+            },
+        ),
+    ], llm_text="综合结论：财务质量良好。")
+    events = list(
+        orch.deep_research_stream(code="600519", question="深度分析", user_id="orch-gate", deadline_seconds=30)
+    )
+    telemetry = events[-1]["payload"]
+    # 财务质量拿到 ROE 24.47（0.6 满分线）+ 动量看多 → 总分应显著高于 45
+    assert telemetry["score_total"] > 45, f"评分应通过风险门，实际 {telemetry['score_total']}"
+    assert "基本面恶化" not in [c["name"] for c in telemetry.get("conditions", [])] or all(
+        not c.get("hard") for c in telemetry.get("conditions", []) if c["name"] == "基本面恶化"
+    )

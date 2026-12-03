@@ -21,8 +21,12 @@ def build_risk_conditions(
     score_card: dict | None = None,
     targets: dict | None = None,
     evidence_count: int = 0,
+    signals: list[dict] | None = None,
 ) -> dict:
-    """生成 ≥3 条逻辑破坏条件与止损位，并判定能否给出买入类结论。"""
+    """生成 ≥3 条逻辑破坏条件与止损位，并判定能否给出买入类结论。
+
+    signals 为 technical 分析师采集的语义信号，供「技术结构破坏」条件引用。
+    """
     quote = quote or {}
     klines = klines or []
     score_card = score_card or {}
@@ -55,7 +59,7 @@ def build_risk_conditions(
             }
         )
 
-    bearish = [s for s in (score_card.get("signals_used") or []) if s.get("name") in _BEARISH_SIGNALS]
+    bearish = [s for s in (signals or score_card.get("signals_used") or []) if s.get("name") in _BEARISH_SIGNALS]
     structure_broken = len([s for s in bearish if s.get("name") in {"MACD死叉", "均线空头排列"}]) >= 2
     conditions.append(
         {

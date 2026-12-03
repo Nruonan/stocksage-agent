@@ -130,20 +130,22 @@ def deep_research_stream(
     # ---- Batch 2: 评分卡 / 目标价 / 风险门（代码计算）+ 红队 ----
     fundamental = _result_of(results, "fundamental")
     quote = (fundamental.payload.get("quote") if fundamental else None) or {}
-    financial = (fundamental.payload.get("financial") if fundamental else None) or {}
+    # 分析师已做 tables→metrics 适配与键名归一，直接读 metrics（无则回落 financial 契约）
+    financial = (fundamental.payload.get("metrics") if fundamental else None) or {}
     profile = (fundamental.payload.get("profile") if fundamental else None) or {}
     technical = _result_of(results, "technical")
     klines = ((technical.payload.get("indicators") if technical else None) or {}).get("klines") or []
     signals = (technical.payload.get("signals") if technical else None) or []
 
-    score_card = compute_score_card(financial=financial, quote=_quote_row(quote), signals=signals, profile=_profile_row(profile))
-    targets = compute_price_targets(quote=_quote_row(quote), klines=klines, financial=financial)
+    score_card = compute_score_card(financial={"metrics": financial}, quote=_quote_row(quote), signals=signals, profile=_profile_row(profile))
+    targets = compute_price_targets(quote=_quote_row(quote), klines=klines, financial={"metrics": financial})
     risk = build_risk_conditions(
         quote=_quote_row(quote),
         klines=klines,
         score_card=score_card,
         targets=targets,
         evidence_count=len(board.snapshot()),
+        signals=signals,
     )
 
     verdicts = [

@@ -61,11 +61,51 @@ def _run_analyst(fn: Callable[[str, Any], dict], dim: str, code: str, ms: Any) -
 
 
 # ---- fundamental：行情 + 财务摘要 + 概况 → 评分卡输入 ----
+# ---- fundamental：行情 + 财务摘要 + 概况 → 评分卡输入 ----
+def _financial_metrics(financial: dict) -> dict:
+    """从财务 payload 提取指标 dict，兼容两种结构：
+
+    - ``{"metrics": {...}}``（测试契约/akshare 层原始结构）
+    - ``{"tables": [{"rows": [{"报告期": ..., 指标名: 值, ...}]}]}``
+      （market_service._ak_payload 组装的实际输出，深通道真实走的是这份）
+    """
+    if not isinstance(financial, dict):
+        return {}
+    metrics = financial.get("metrics")
+    if isinstance(metrics, dict) and metrics:
+        return metrics
+    tables = financial.get("tables") or []
+    if tables:
+        rows = tables[0].get("rows") or []
+        if rows:
+            return dict(rows[0])
+    return {}
+
+
+# 财务摘要指标名双口径：akshare 新缓存用全角括号「净资产收益率(ROE)」，
+# mx 旧缓存/前端表格用「净资产收益率ROE(加权)」；统一归一到评分卡读取的标准键。
+_FINANCIAL_KEY_ALIASES = {
+    "净资产收益率ROE(加权)": "净资产收益率(ROE)",
+    "净资产收益率ROE(摊薄)": "净资产收益率(ROE)",
+    "净资产收益率(加权)": "净资产收益率(ROE)",
+}
+
+
+def _normalize_financial_metrics(metrics: dict) -> dict:
+    if not metrics:
+        return {}
+    normalized = {}
+    for key, value in metrics.items():
+        normalized[_FINANCIAL_KEY_ALIASES.get(key, key)] = value
+    return normalized
+
+
 def _collect_fundamental(code: str, ms: Any) -> dict:
     quote = ms.get_stock_quote(code)
     financial = ms.get_stock_financial(code)
     profile = ms.get_stock_profile(code)
     ok = quote.get("success") or financial.get("success") or profile.get("success")
+    metrics = _normalize_financial_metrics(_financial_metrics(financial))
     evidence: list[dict] = []
     if quote.get("success"):
         tables = quote.get("tables") or []
@@ -73,7 +113,6 @@ def _collect_fundamental(code: str, ms: Any) -> dict:
         evidence.append({"field": "最新价", "value": _num(row.get("最新价")), "source": "akshare:spot", "reliability": "A", "category": "quote", "summary": f"最新价 {row.get('最新价')}"})
         evidence.append({"field": "pe_ttm", "value": _num(row.get("市盈率-动态")), "source": "akshare:spot", "reliability": "A", "category": "quote", "summary": f"动态PE {row.get('市盈率-动态')}"})
     if financial.get("success"):
-        metrics = financial.get("metrics") or {}
         roe = _num(metrics.get("净资产收益率(ROE)"))
         evidence.append({"field": "roe", "value": roe, "source": "akshare:financial", "reliability": "A", "category": "financial", "summary": f"ROE {roe}"})
     if not ok:
@@ -86,6 +125,7 @@ def _collect_fundamental(code: str, ms: Any) -> dict:
         "_evidence": evidence,
         "quote": quote,
         "financial": financial,
+        "metrics": metrics,
         "profile": profile,
         "gaps": [f"缺少{name}数据" for name in missing],
     }
