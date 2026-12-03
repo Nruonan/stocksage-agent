@@ -28,6 +28,25 @@
   .score-bar .bar { flex: 1; height: 10px; background: #eef2f7; border-radius: 5px; overflow: hidden; }
   .score-bar .bar i { display: block; height: 100%; background: #2563eb; }
   ul.plain { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.9; }
+  .hero { border-left: 4px solid #2563eb; }
+  .hero-metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin-top: 14px; }
+  .hero-metrics .m { background: #f9fafb; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .hero-metrics .m b { display: block; color: var(--muted); font-weight: 400; font-size: 12px; margin-bottom: 2px; }
+  .hero-metrics .m span { font-size: 15px; font-weight: 600; }
+  .gate { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 12px; margin-bottom: 10px; }
+  .gate.ok { background: #ecfdf5; color: #047857; }
+  .gate.block { background: #fef2f2; color: #b91c1c; }
+  .ai-body { font-size: 14px; line-height: 1.85; }
+  .ai-body h3 { font-size: 14px; margin: 16px 0 6px; color: #111827; }
+  .ai-body h4 { font-size: 13px; margin: 12px 0 4px; }
+  .ai-body p { margin: 6px 0; }
+  .ai-body ul, .ai-body ol { margin: 6px 0; padding-left: 20px; }
+  .ai-body li { margin: 3px 0; }
+  .ai-body table { margin: 10px 0; }
+  .ai-body code { background: #f3f4f6; padding: 0 4px; border-radius: 3px; font-size: 12px; }
+  .ai-body strong { color: #111827; }
+  .chart-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .chart-grid .chart-sm { height: 230px; }
   @media print { .card { break-inside: avoid; } }
 </style>
 </head>
@@ -50,6 +69,25 @@
     </div>
   </div>
 
+  {% if hero.available %}
+  <div class="card hero">
+    <h2>核心判断</h2>
+    {% if hero.has_risk %}
+    <div class="gate {{ 'ok' if hero.can_buy else 'block' }}">{{ hero.gate_level }}</div>
+    {% endif %}
+    {% if hero.metrics %}
+    <div class="hero-metrics">
+      {% for m in hero.metrics %}
+      <div class="m"><b>{{ m.label }}</b><span>{{ m.value }}</span></div>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if hero.verdict_html %}
+    <div class="ai-body" style="margin-top:14px;">{{ hero.verdict_html | safe }}</div>
+    {% endif %}
+  </div>
+  {% endif %}
+
   {% if score_card and score_card.get('total') is not none %}
   <div class="card">
     <h2>综合评分（6 维 100 分制）</h2>
@@ -57,18 +95,50 @@
       <div id="scoreRadar" class="chart-sm" style="max-width:360px;"></div>
       <div style="flex:1;">
         {% for dim in score_card['dimensions'] %}
-        <div class="score-bar">
-          <span style="width:110px;">{{ dim['label'] }}{% if dim.get('status_tag') %}<em class="sub">（{{ dim['status_tag'] }}）</em>{% endif %}</span>
-          <span class="bar"><i style="width: {{ (dim['score'] / dim['weight'] * 100) if dim['weight'] else 0 }}%"></i></span>
-          <span class="num">{{ dim['score'] }}/{{ dim['weight'] }}</span>
+        {% set dim_missing = dim.get('status') == 'missing' %}
+        <div class="score-bar" title="{{ dim['basis'] }}">
+          <span style="width:96px;">{{ dim['label'] }}</span>
+          <span class="bar">
+            {% if dim_missing %}
+            <i style="width: 100%; background: repeating-linear-gradient(45deg,#e6e6e6,#e6e6e6 4px,#f5f5f5 4px,#f5f5f5 8px);"></i>
+            {% else %}
+            <i style="width: {{ (dim['score'] / dim['weight'] * 100) if dim['weight'] else 0 }}%"></i>
+            {% endif %}
+          </span>
+          <span class="num">{% if dim_missing %}未计入{% else %}{{ dim['score'] }}/{{ dim['weight'] }}{% endif %}</span>
         </div>
         {% endfor %}
-        <div class="sub" style="margin-top:10px;">总分 {{ score_card['total'] }} / 100 · {{ score_card.get('tier') or '' }}{% if score_card.get('coverage_pct') is not none %} · 数据覆盖 {{ score_card['coverage_pct'] }}%（有效权重 {{ score_card.get('available_weight', 0) }}/100）{% endif %}</div>
-        {% if score_card.get('missing') %}
-        <div class="sub">缺失数据：{{ score_card['missing'] | join('、') }}（相关维度不计入总分）</div>
+        <div class="sub" style="margin-top:10px;">
+          总分 {{ score_card['total'] }} / 100 · {{ score_card.get('tier') or '' }}{% if score_card.get('coverage_pct') is not none %} · 数据覆盖 {{ score_card['coverage_pct'] }}%{% endif %}
+        </div>
+        {% set proxies = score_card['dimensions'] | selectattr('status', 'equalto', 'proxy') | map(attribute='label') | list %}
+        {% set missings = score_card['dimensions'] | selectattr('status', 'equalto', 'missing') | map(attribute='label') | list %}
+        {% if proxies %}
+        <div class="sub">代理指标：{{ proxies | join('、') }}，用近似口径替代缺失的原始数据</div>
+        {% endif %}
+        {% if missings %}
+        <div class="sub">未计入总分：{{ missings | join('、') }}{% if score_card.get('missing') %}，缺{{ score_card['missing'] | join('、') }}{% endif %}</div>
         {% endif %}
       </div>
     </div>
+  </div>
+  {% endif %}
+
+  {% if analysis.available %}
+  {% for sec in analysis.sections if sec.id != 'core' %}
+  <div class="card">
+    <h2>{{ sec.title }}</h2>
+    <div class="ai-body">{{ sec.html | safe }}</div>
+  </div>
+  {% endfor %}
+  {% if analysis.failed %}
+  <div class="card">
+    <div class="sub">以下章节 AI 分析未生成：{% for f in analysis.failed %}{{ f.title }}{% if not loop.last %}、{% endif %}{% endfor %}。其余章节与数据章节不受影响，重新生成可补齐。</div>
+  </div>
+  {% endif %}
+  {% else %}
+  <div class="card">
+    <div class="sub">本次未生成 AI 分析章节（模型调用失败或已关闭），以下为数据版报告。重新生成即可补齐分析正文。</div>
   </div>
   {% endif %}
 
@@ -77,6 +147,36 @@
     <h2>行情走势与信号速览</h2>
     {% if kline.signal_summary %}<div class="sub">{{ kline.signal_summary }}</div>{% endif %}
     <div id="klineChart" class="chart"></div>
+  </div>
+
+  <div class="card">
+    <h2>技术指标（MACD / KDJ / RSI / BOLL）</h2>
+    <div class="chart-grid">
+      <div id="macdChart" class="chart-sm"></div>
+      <div id="kdjChart" class="chart-sm"></div>
+      <div id="rsiChart" class="chart-sm"></div>
+      <div id="bollChart" class="chart-sm"></div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if macro.available %}
+  <div class="card">
+    <h2>宏观环境</h2>
+    <table>
+      <thead><tr><th>指标</th><th class="num">最新值</th><th>统计期</th><th>近三期</th></tr></thead>
+      <tbody>
+        {% for item in macro.rows %}
+        <tr>
+          <td>{{ item.label }}</td>
+          <td class="num">{{ item.latest }}</td>
+          <td>{{ item.period }}</td>
+          <td class="muted">{% for p in item.series[-3:] %}{{ p.period }}={{ p.value }}{% if not loop.last %} · {% endif %}{% endfor %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% if macro.missing %}<div class="sub" style="margin-top:8px;">缺失指标：{{ macro.missing | join('、') }}</div>{% endif %}
   </div>
   {% endif %}
 
@@ -286,6 +386,71 @@
   </div>
   {% endif %}
 
+  {% if peers.available %}
+  <div class="card">
+    <h2>同业对比{% if peers.industry %}（{{ peers.industry }}）{% endif %}</h2>
+    {% if peers.stats %}
+    <div class="sub">
+      样本 {{ peers.stats.get('count') }} 家 · PE 中位 {{ peers.stats.get('pe_median') }}
+      {% if peers.stats.get('pe_p25') is not none %}（P25 {{ peers.stats['pe_p25'] }} / P75 {{ peers.stats['pe_p75'] }}）{% endif %}
+      · PB 中位 {{ peers.stats.get('pb_median') }}
+      {% if peers.stats.get('self_pe_percentile') is not none %} · 本股 PE 处于行业 {{ peers.stats['self_pe_percentile'] }}% 分位{% endif %}
+    </div>
+    {% endif %}
+    <table>
+      <thead><tr><th>代码</th><th>名称</th><th class="num">PE</th><th class="num">PB</th><th class="num">总市值</th><th class="num">涨跌幅</th></tr></thead>
+      <tbody>
+        {% for r in peers.rows %}
+        <tr>
+          <td>{{ r.get('代码', '—') }}</td>
+          <td>{{ r.get('名称', '—') }}</td>
+          <td class="num">{{ r.get('市盈率-动态', '—') }}</td>
+          <td class="num">{{ r.get('市净率', '—') }}</td>
+          <td class="num">{{ r.get('总市值', '—') }}</td>
+          <td class="num">{{ r.get('涨跌幅', '—') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% elif peers.reason %}
+  <div class="card">
+    <h2>同业对比</h2>
+    <div class="sub">本节暂缺：{{ peers.reason }}（评分卡估值维度已回退绝对 PE 口径）</div>
+  </div>
+  {% endif %}
+
+  {% if forecast.available %}
+  <div class="card">
+    <h2>业绩预告</h2>
+    {% if forecast.forecast %}
+    <table>
+      <thead><tr><th>报告期</th><th>预测指标</th><th>业绩变动</th><th>幅度</th></tr></thead>
+      <tbody>
+        {% for r in forecast.forecast %}
+        <tr>
+          <td>{{ r.get('报告期', '—') }}</td>
+          <td>{{ r.get('预测指标', '—') }}</td>
+          <td>{{ r.get('业绩变动', '—') }}</td>
+          <td>{{ r.get('业绩变动幅度', '—') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    {% if forecast.express %}
+    <table style="margin-top:10px;">
+      <thead><tr><th>报告期</th><th class="num">营业收入</th><th class="num">净利润</th></tr></thead>
+      <tbody>
+        {% for r in forecast.express %}
+        <tr><td>{{ r.get('报告期', '—') }}</td><td class="num">{{ r.get('营业收入', '—') }}</td><td class="num">{{ r.get('净利润', '—') }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+  {% endif %}
+
   {% if news.news or news.notices or news.research %}
   <div class="card">
     <h2>资讯公告</h2>
@@ -355,13 +520,58 @@ klineChart.setOption({
     { type: 'inside', xAxisIndex: [0, 1, 2, 3], start: 40, end: 100 },
   ],
   series: [
-    { name: '日K', type: 'candlestick', data: KD.k, itemStyle: { color: up, color0: down, borderColor: up, borderColor0: down }, xAxisIndex: 0, yAxisIndex: 0 },
+    { name: '日K', type: 'candlestick', data: KD.k, itemStyle: { color: up, color0: down, borderColor: up, borderColor0: down }, xAxisIndex: 0, yAxisIndex: 0,
+      markLine: {
+        symbol: 'none',
+        label: { formatter: p => p.name + ' ' + p.value, position: 'insideEndTop', fontSize: 10 },
+        data: (KD.marklines || []).map(m => ({ name: m.name, yAxis: m.y, lineStyle: { color: m.color, type: 'dashed' } })),
+      } },
     { name: '成交量', type: 'bar', data: KD.vols.map((v, i) => ({ value: v, itemStyle: { color: candleStyle(KD.k[i]) } })), xAxisIndex: 1, yAxisIndex: 1 },
     { name: 'MACD', type: 'bar', data: KD.macd.map(m => m[2]), xAxisIndex: 2, yAxisIndex: 2, itemStyle: { color: p => p.value >= 0 ? up : down } },
     { name: 'KDJ-K', type: 'line', data: KD.kdj.map(m => m[0]), xAxisIndex: 3, yAxisIndex: 3, showSymbol: false, lineStyle: { width: 1 } },
     { name: 'RSI6', type: 'line', data: KD.rsi.map(m => m[0]), xAxisIndex: 3, yAxisIndex: 3, showSymbol: false, lineStyle: { width: 1 } },
   ],
 });
+
+// ---- 四张独立指标图（MACD / KDJ / RSI / BOLL）----
+function lineChart(elId, title, series, yExtra) {
+  const el = document.getElementById(elId);
+  if (!el) return null;
+  const chart = echarts.init(el);
+  chart.setOption({
+    animation: false,
+    title: { text: title, left: 'center', top: 2, textStyle: { fontSize: 12, color: '#6b7280', fontWeight: 400 } },
+    tooltip: { trigger: 'axis', confine: true },
+    legend: { top: 20, textStyle: { fontSize: 10 }, itemHeight: 8 },
+    grid: { left: 48, right: 14, top: 44, bottom: 24 },
+    xAxis: { type: 'category', data: KD.dates, axisLabel: { show: false }, axisTick: { show: false } },
+    yAxis: Object.assign({ scale: true, axisLabel: { fontSize: 10 } }, yExtra || {}),
+    dataZoom: [{ type: 'inside', start: 60, end: 100 }],
+    series: series,
+  });
+  return chart;
+}
+const _lineStyle = { width: 1.2 };
+lineChart('macdChart', 'MACD', [
+  { name: 'MACD', type: 'bar', data: KD.macd.map(m => m[2]), itemStyle: { color: p => p.value >= 0 ? up : down } },
+  { name: 'DIF', type: 'line', data: KD.macd.map(m => m[0]), showSymbol: false, lineStyle: _lineStyle },
+  { name: 'DEA', type: 'line', data: KD.macd.map(m => m[1]), showSymbol: false, lineStyle: _lineStyle },
+]);
+lineChart('kdjChart', 'KDJ', [
+  { name: 'K', type: 'line', data: KD.kdj.map(m => m[0]), showSymbol: false, lineStyle: _lineStyle },
+  { name: 'D', type: 'line', data: KD.kdj.map(m => m[1]), showSymbol: false, lineStyle: _lineStyle },
+  { name: 'J', type: 'line', data: KD.kdj.map(m => m[2]), showSymbol: false, lineStyle: _lineStyle },
+], { min: 0, max: 100 });
+lineChart('rsiChart', 'RSI', [
+  { name: 'RSI6', type: 'line', data: KD.rsi.map(m => m[0]), showSymbol: false, lineStyle: _lineStyle },
+  { name: 'RSI12', type: 'line', data: KD.rsi.map(m => m[1]), showSymbol: false, lineStyle: _lineStyle },
+  { name: 'RSI24', type: 'line', data: KD.rsi.map(m => m[2]), showSymbol: false, lineStyle: _lineStyle },
+], { min: 0, max: 100 });
+lineChart('bollChart', 'BOLL', [
+  { name: '上轨', type: 'line', data: KD.boll.map(m => m[0]), showSymbol: false, lineStyle: _lineStyle },
+  { name: '中轨', type: 'line', data: KD.boll.map(m => m[1]), showSymbol: false, lineStyle: _lineStyle },
+  { name: '下轨', type: 'line', data: KD.boll.map(m => m[2]), showSymbol: false, lineStyle: _lineStyle },
+]);
 {% endif %}
 
 {% if fund_flow.available %}

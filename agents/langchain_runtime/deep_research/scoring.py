@@ -10,8 +10,8 @@ explains the numbers, never invents them. 不读取任何用户输入：所有�
 - short_term_strength (20): 标的当日涨跌幅（-2%~+4% 线性）。**只反映短期价格强度，
   不含行业分类与产业景气度**，故不命名为"产业匹配"
 - momentum (20): 本地指标产出的技术信号正负计数（0.5 ± 0.25 × 多/空个数）
-- valuation (15): 动态 PE 绝对分档（8 分满分 / 45 分零分）。绝对阈值，
-  **跨行业不可比**（银行与半导体同一把尺）
+- valuation (15): 优先本股 PE 与**同行业中位**的相对位置（0.6 倍满分 / 1.4 倍零分）；
+  缺同业数据时回退绝对 PE 分档（8 分满分 / 45 分零分），回退时标 proxy
 - capital (10): 近 20 日主力净流入方向（净占比均值 7 : 净流入天数占比 3）；
   缺明细时回退换手率活跃度（代理指标）
 - info_completeness (5): 公司概况字段可得性。**衡量的是数据完整度，
@@ -153,10 +153,12 @@ def compute_score_card(
     signals: list[dict] | None = None,
     profile: dict[str, Any] | None = None,
     fund_flow: list[dict] | None = None,
+    peers: dict[str, Any] | None = None,
 ) -> dict:
     """输入结构化数据，输出 6 维评分卡（总分 + 每维得分/依据/状态/缺失项）。
 
     fund_flow 为个股资金流明细行（近 20 日主力净流入），缺失时资金面回退换手率活跃度。
+    peers 为同业对比块（含 stats.pe_median），提供时估值改按行业内相对分位。
     """
     financial = financial or {}
     quote = quote or {}
@@ -178,7 +180,7 @@ def compute_score_card(
     if profit_growth is None:
         missing.append("净利润增速")
     if roe is None and profit_growth is None:
-        _put("financial_quality", 0, STATUS_MISSING, "缺少 ROE 与净利润增速，不计入总分")
+        _put("financial_quality", 0, STATUS_MISSING, "缺少 ROE 与净利润增速")
     else:
         roe_ratio = _clamp((roe or 0) / 20.0)  # ROE 20% 满分
         growth_ratio = _clamp((profit_growth or 0) / 30.0)  # 增速 30% 满分
@@ -200,7 +202,7 @@ def compute_score_card(
         )
     else:
         missing.append("当日涨跌幅")
-        _put("short_term_strength", 0, STATUS_MISSING, "缺少当日涨跌幅，不计入总分")
+        _put("short_term_strength", 0, STATUS_MISSING, "缺少当日涨跌幅")
 
     # ---- 弹性/动量（20）：技术信号正负计数 ----
     bullish = sum(1 for s in signals if s.get("type") == "bullish")
@@ -214,20 +216,33 @@ def compute_score_card(
         )
     else:
         missing.append("技术信号")
-        _put("momentum", 0, STATUS_MISSING, "无技术信号数据，不计入总分")
+        _put("momentum", 0, STATUS_MISSING, "无技术信号数据")
 
-    # ---- 估值（15）：动态 PE 绝对分档，跨行业不可比 ----
+    # ---- 估值（15）：优先行业内相对分位，缺同业数据回退绝对 PE ----
     pe = _num(quote.get("市盈率-动态"))
-    if pe is not None and pe > 0:
+    peer_stats = (peers or {}).get("stats") or {}
+    pe_median = _num(peer_stats.get("pe_median"))
+    if pe is not None and pe > 0 and pe_median and pe_median > 0:
+        # 本股 PE 相对行业中位：0.6 倍及以下满分，1.4 倍及以上零分
+        rel = pe / pe_median
+        percentile = peer_stats.get("self_pe_percentile")
+        _put(
+            "valuation",
+            _clip_score(_clamp((1.4 - rel) / 0.8), WEIGHTS["valuation"]),
+            STATUS_OK,
+            f"动态 PE={pe}，行业中位 {pe_median}（{peer_stats.get('count', 0)} 家样本，"
+            f"本股处于行业 {percentile}% 分位；0.6 倍满分 → 1.4 倍零分）",
+        )
+    elif pe is not None and pe > 0:
         _put(
             "valuation",
             _clip_score(_clamp((45.0 - pe) / 37.0), WEIGHTS["valuation"]),
-            STATUS_OK,
-            f"动态 PE={pe}（8 分满分 → 45 分零分线性）；绝对阈值，跨行业不可比",
+            STATUS_PROXY,
+            f"动态 PE={pe}（8 分满分 → 45 分零分线性）；无同业数据，回退绝对阈值，跨行业不可比",
         )
     else:
         missing.append("PE")
-        _put("valuation", 0, STATUS_MISSING, "缺少动态 PE，不计入总分")
+        _put("valuation", 0, STATUS_MISSING, "缺少动态 PE")
 
     # ---- 资金面（10）：主力资金方向优先，缺资金流时回退换手率活跃度 ----
     flow = _flow_stats(fund_flow)
@@ -252,13 +267,13 @@ def compute_score_card(
         )
     else:
         missing.append("资金流")
-        _put("capital", 0, STATUS_MISSING, "缺少资金流与换手率，不计入总分")
+        _put("capital", 0, STATUS_MISSING, "缺少资金流与换手率")
 
     # ---- 信息完整度（5）：公司概况字段可得性，不构成治理评价 ----
     profile_fields = _profile_fields(profile)
     if not profile_fields:
         missing.append("公司概况")
-        _put("info_completeness", 0, STATUS_MISSING, "缺少公司概况，不计入总分")
+        _put("info_completeness", 0, STATUS_MISSING, "缺少公司概况")
     else:
         _put(
             "info_completeness",
@@ -294,26 +309,24 @@ def compute_score_card(
 def format_score_card(card: dict) -> str:
     """评分卡 → 报告用 markdown 片段。"""
     lines = [f"**综合评分：{card['total']}/100（{card['tier']}）**", ""]
+    proxies: list[str] = []
+    missings: list[str] = []
     for key in WEIGHTS:
         dim = card["dimensions"].get(key) or {}
+        label = DIMENSION_LABELS.get(key, key)
         status = dim.get("status")
-        tag = ""
         if status == STATUS_MISSING:
-            tag = "〔数据缺失〕"
-        elif status == STATUS_PROXY:
-            tag = "〔代理指标〕"
-        lines.append(
-            f"- {DIMENSION_LABELS.get(key, key)}：{dim.get('score', 0)}/{dim.get('weight', 0)} {tag}"
-            f"— {dim.get('basis', '')}"
-        )
+            missings.append(label)
+            lines.append(f"- {label}：未计入总分，{dim.get('basis', '')}")
+            continue
+        if status == STATUS_PROXY:
+            proxies.append(label)
+        lines.append(f"- {label}：{dim.get('score', 0)}/{dim.get('weight', 0)} — {dim.get('basis', '')}")
     coverage = card.get("coverage_pct")
     if coverage is not None:
-        lines.append(
-            f"- 数据覆盖：有效权重 {card.get('available_weight', 0)}/{TOTAL_WEIGHT}（{coverage}%），"
-            "缺失维度不计入总分"
-        )
+        lines.append(f"- 数据覆盖：{coverage}%，未计入的维度不参与总分折算")
+    if proxies:
+        lines.append(f"- 代理指标：{'、'.join(proxies)}，用近似口径替代缺失的原始数据")
     if card.get("tier_capped"):
         lines.append(f"- 覆盖率低于 {MIN_TIER_COVERAGE}%，评分档位最高按「中性」计")
-    if card.get("missing"):
-        lines.append(f"- 缺失数据：{'、'.join(card['missing'])}（相关维度不计入总分）")
     return "\n".join(lines)

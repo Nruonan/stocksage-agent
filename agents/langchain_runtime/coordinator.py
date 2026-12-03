@@ -392,7 +392,7 @@ def _handle_general(
     try:
         selected_tools = _sanitize_selected_tools(selected_tools or [])
         tools = GENERAL_CHAT_TOOLS + optional_tools_by_name(selected_tools)
-        settings = resolve_llm_settings(temperature=0.3, max_tokens=1600)
+        settings = resolve_llm_settings(temperature=0.3, max_tokens=100000)
         yield llm_start_event("chat.general", settings)
         started_at = start_timer()
         model = create_chat_model(streaming=True, settings=settings, extra_body=GENERAL_CHAT_EXTRA_BODY)

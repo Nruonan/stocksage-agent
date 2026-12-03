@@ -1193,6 +1193,120 @@ def market_breadth_with_meta() -> tuple[dict, dict]:
 # 分钟线缓存 TTL
 TTL_MIN = 600.0
 
+# 宏观数据 TTL：统计局按月/季发布，24h 足够
+TTL_MACRO = 24 * 3600.0
+
+
+def macro_snapshot() -> dict:
+    """宏观环境快照：CPI / PPI / 制造业 PMI / M2 同比，各取最近 6 期。
+
+    单指标失败只记入 missing，不抛整体异常——宏观仅用于报告「周期定位」章节，
+    缺一项不应拖垮整份报告。
+    """
+    specs = (
+        ("cpi", "CPI同比", "macro_china_cpi", "月份", "全国-同比增长"),
+        ("ppi", "PPI同比", "macro_china_ppi", "月份", "当月同比增长"),
+        ("pmi", "制造业PMI", "macro_china_pmi", "月份", "制造业-指数"),
+    )
+
+    def miss() -> dict:
+        import akshare as ak
+
+        out: dict[str, Any] = {"indicators": {}, "missing": []}
+        for key, label, source, period_key, value_key in specs:
+            try:
+                rows = _records(_call("datacenter", source, getattr(ak, source), retries=1))
+            except Exception as exc:
+                logger.warning("宏观指标 %s 采集失败: %s", label, exc)
+                out["missing"].append(label)
+                continue
+            series = [
+                {"period": str(row.get(period_key) or ""), "value": _num(row.get(value_key))}
+                for row in rows[-6:]
+                if _num(row.get(value_key)) is not None
+            ]
+            if series:
+                out["indicators"][key] = {"label": label, "latest": series[-1], "series": series}
+            else:
+                out["missing"].append(label)
+
+        # M2 走新浪源，按年月倒序返回，取最近 6 个非空值
+        try:
+            rows = _records(_call("datacenter", "macro_china_money_supply_sina", ak.macro_china_money_supply_sina, retries=1))
+            key = "货币和准货币（广义货币M2）同比增长"
+            series = [
+                {"period": str(row.get("统计时间") or ""), "value": _num(row.get(key))}
+                for row in rows
+                if _num(row.get(key)) is not None
+            ][:6]
+            if series:
+                out["indicators"]["m2"] = {"label": "M2同比", "latest": series[0], "series": series}
+            else:
+                out["missing"].append("M2同比")
+        except Exception as exc:
+            logger.warning("宏观指标 M2 采集失败: %s", exc)
+            out["missing"].append("M2同比")
+        return out
+
+    return _cached_single_flight("macro", "cn", TTL_MACRO, miss)
+
+
+def industry_peer_stats(industry: str, code: str) -> dict:
+    """行业同业对比：成分股 PE/PB/涨跌幅分布 + 本股分位。
+
+    成分股名单走 industry_cons（24h 缓存），行情复用进程级全市场快照，
+    不额外发请求；行业名缺失或成分股为空时抛错由上层降级。
+    """
+    target = (code or "").strip()
+    cons = industry_cons(industry)
+    symbols = {str(row.get("代码") or "").strip() for row in cons}
+    if not symbols:
+        raise AkshareError(f"行业 {industry} 成分股为空", kind="not_found", source="stock_board_industry_cons_em")
+
+    spot = {str(row.get("代码") or "").strip(): row for row in stock_spot_all()}
+    peers = []
+    for symbol in symbols:
+        row = spot.get(symbol)
+        if not row:
+            continue
+        peers.append(
+            {
+                "代码": symbol,
+                "名称": row.get("名称"),
+                "最新价": _num(row.get("最新价")),
+                "涨跌幅": _num(row.get("涨跌幅")),
+                "市盈率-动态": _num(row.get("市盈率-动态")),
+                "市净率": _num(row.get("市净率")),
+                "总市值": _num(row.get("总市值")),
+            }
+        )
+    if not peers:
+        raise AkshareError(f"行业 {industry} 无可用行情行", kind="network", source="stock_zh_a_spot_em")
+
+    def _quantile(values: list[float], q: float) -> float:
+        ordered = sorted(values)
+        pos = (len(ordered) - 1) * q
+        low, high = int(pos), min(int(pos) + 1, len(ordered) - 1)
+        return ordered[low] + (ordered[high] - ordered[low]) * (pos - low)
+
+    pe_values = [p["市盈率-动态"] for p in peers if p["市盈率-动态"] and p["市盈率-动态"] > 0]
+    pb_values = [p["市净率"] for p in peers if p["市净率"] and p["市净率"] > 0]
+    self_pe = next((p["市盈率-动态"] for p in peers if p["代码"] == target), None)
+    stats: dict[str, Any] = {"count": len(peers)}
+    if pe_values:
+        stats["pe_median"] = round(_quantile(pe_values, 0.5), 2)
+        stats["pe_p25"] = round(_quantile(pe_values, 0.25), 2)
+        stats["pe_p75"] = round(_quantile(pe_values, 0.75), 2)
+        if self_pe and self_pe > 0:
+            below = sum(1 for v in pe_values if v < self_pe)
+            stats["self_pe_percentile"] = round(below / len(pe_values) * 100, 1)
+    if pb_values:
+        stats["pb_median"] = round(_quantile(pb_values, 0.5), 2)
+
+    # 按总市值取前 10 家做「可比公司」展示
+    ranked = sorted((p for p in peers if p["总市值"]), key=lambda p: p["总市值"], reverse=True)[:10]
+    return {"industry": industry, "stats": stats, "peers": ranked}
+
 
 def stock_hist_min(code: str, period: str = "1", adjust: str = "", days: int = 1) -> list[dict]:
     """个股分钟线（period: 1/5/15/30/60），10min 缓存。

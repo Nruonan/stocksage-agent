@@ -116,6 +116,23 @@ def _kline_series(kline_block: dict | None, indicator_block: dict | None) -> dic
     signals = []
     if indicator_block and not indicator_block.get("error") and indicator_block.get("data"):
         signals = indicator_block["data"].get("signals") or []
+    boll = [
+        [
+            ind_by_date.get(d, {}).get("boll_up"),
+            ind_by_date.get(d, {}).get("boll_mid"),
+            ind_by_date.get(d, {}).get("boll_low"),
+        ]
+        for d in dates
+    ]
+    ma = [
+        [
+            ind_by_date.get(d, {}).get("ma5"),
+            ind_by_date.get(d, {}).get("ma10"),
+            ind_by_date.get(d, {}).get("ma20"),
+            ind_by_date.get(d, {}).get("ma60"),
+        ]
+        for d in dates
+    ]
     return {
         "available": True,
         "dates": dates,
@@ -124,6 +141,8 @@ def _kline_series(kline_block: dict | None, indicator_block: dict | None) -> dic
         "macd": macd,
         "kdj": kdj,
         "rsi": rsi,
+        "boll": boll,
+        "ma": ma,
         "signals": signals[-8:],
         "signal_summary": (indicator_block["data"] or {}).get("signal_summary", ""),
     }
@@ -342,7 +361,6 @@ def _score_card_view(score_card: dict | None) -> dict | None:
         DIMENSION_LABELS = {}
     dimensions = []
     for key, dim in (score_card.get("dimensions") or {}).items():
-        status = dim.get("status") or "ok"
         dimensions.append(
             {
                 "key": key,
@@ -350,8 +368,7 @@ def _score_card_view(score_card: dict | None) -> dict | None:
                 "score": dim.get("score", 0),
                 "weight": dim.get("weight", 0),
                 "basis": dim.get("basis", ""),
-                "status": status,
-                "status_tag": {"missing": "数据缺失", "proxy": "代理指标"}.get(status, ""),
+                "status": dim.get("status") or "ok",
             }
         )
     return {
@@ -365,10 +382,150 @@ def _score_card_view(score_card: dict | None) -> dict | None:
     }
 
 
-def render_report_html(snapshot: dict, *, score_card: dict | None = None) -> dict:
+def _peers_view(block: dict | None) -> dict:
+    """同业对比：行业中位统计 + 可比公司行。"""
+    if not block or block.get("error") or not block.get("data"):
+        return {"available": False, "reason": (block or {}).get("error") or "未采集", "industry": "", "stats": {}, "rows": []}
+    data = block["data"]
+    return {
+        "available": True,
+        "reason": "",
+        "industry": data.get("industry") or "",
+        "stats": data.get("stats") or {},
+        "rows": [_humanize_row(r, money=("总市值",)) for r in (data.get("peers") or [])],
+    }
+
+
+def _macro_view(block: dict | None) -> dict:
+    """宏观环境：各指标最近 6 期。"""
+    if not block or block.get("error") or not block.get("data"):
+        return {"available": False, "reason": (block or {}).get("error") or "未采集", "rows": [], "missing": []}
+    data = block["data"]
+    indicators = data.get("indicators") or {}
+    items = [
+        {
+            "label": item.get("label") or key,
+            "latest": (item.get("latest") or {}).get("value"),
+            "period": (item.get("latest") or {}).get("period"),
+            "series": item.get("series") or [],
+        }
+        for key, item in indicators.items()
+    ]
+    return {"available": bool(items), "reason": "", "rows": items, "missing": data.get("missing") or []}
+
+
+def _forecast_view(block: dict | None) -> dict:
+    """业绩预告 / 快报。"""
+    if not block or block.get("error") or not block.get("data"):
+        return {"available": False, "reason": (block or {}).get("error") or "未采集", "forecast": [], "express": []}
+    data = block["data"]
+    forecast = data.get("forecast") or []
+    express = data.get("express") or []
+    return {
+        "available": bool(forecast or express),
+        "reason": "",
+        "forecast": forecast[:6],
+        "express": [_humanize_row(r, money=("营业收入", "净利润")) for r in express[:4]],
+    }
+
+
+def _markdown_to_html(text: str) -> str:
+    """LLM 输出的 Markdown → HTML（表格/围栏代码/列表）。缺依赖时降级为段落。"""
+    text = (text or "").strip()
+    if not text:
+        return ""
+    try:
+        import markdown
+
+        return markdown.markdown(text, extensions=["tables", "fenced_code", "sane_lists"])
+    except Exception as exc:  # markdown 未安装或语法异常时不让整份报告失败
+        logger.warning("Markdown 渲染失败，降级为纯文本段落: %s", exc)
+        import html as html_lib
+
+        paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+        return "".join(f"<p>{html_lib.escape(p)}</p>" for p in paragraphs)
+
+
+def _analysis_view(analysis: dict | None) -> dict:
+    """AI 分析产物 → 模板视图（markdown 转 HTML，保留章节顺序）。"""
+    if not analysis:
+        return {"available": False, "sections": [], "failed": [], "generated_at": ""}
+    sections = []
+    for item in analysis.get("sections") or []:
+        sections.append(
+            {
+                "id": item.get("id"),
+                "title": item.get("title"),
+                "html": _markdown_to_html(item.get("markdown") or ""),
+            }
+        )
+    return {
+        "available": bool(sections),
+        "sections": sections,
+        "failed": analysis.get("failed") or [],
+        "generated_at": analysis.get("generated_at") or "",
+    }
+
+
+def _hero_view(decision: dict | None, analysis: dict | None, quote: dict, score_view: dict | None) -> dict:
+    """结论先行卡：核心判断正文 + 5 项可复算的交易参数。
+
+    只展示代码算得出的数字（现价/止损/目标/盈亏比/评分），不臆造仓位建议。
+    """
+    core_html = ""
+    for item in (analysis or {}).get("sections") or []:
+        if item.get("id") == "core":
+            core_html = _markdown_to_html(item.get("markdown") or "")
+            break
+
+    targets = (decision or {}).get("targets") or {}
+    risk = (decision or {}).get("risk") or {}
+    metrics: list[dict] = []
+    if quote.get("最新价") not in (None, "", "--"):
+        metrics.append({"label": "现价", "value": quote.get("最新价")})
+    if targets.get("stop_loss"):
+        metrics.append({"label": "止损位", "value": targets.get("stop_loss")})
+    neutral = next((t for t in (targets.get("targets") or []) if t.get("tier") == "中性"), None)
+    if neutral:
+        metrics.append({"label": "中性目标", "value": f"{neutral.get('price')}（{neutral.get('upside_pct')}%）"})
+        metrics.append({"label": "盈亏比", "value": neutral.get("reward_risk")})
+    if score_view and score_view.get("total") is not None:
+        metrics.append({"label": "综合评分", "value": f"{score_view['total']}（{score_view.get('tier') or ''}）"})
+
+    return {
+        "available": bool(core_html or metrics),
+        "verdict_html": core_html,
+        "metrics": metrics,
+        "gate_level": risk.get("conclusion_level") or "",
+        "can_buy": bool(risk.get("can_buy")),
+        "has_risk": bool(risk),
+    }
+
+
+def _kline_marklines(decision: dict | None) -> list[dict]:
+    """K 线标注：止损位 + 三档目标价（只在有价格时画）。"""
+    targets = (decision or {}).get("targets") or {}
+    marks: list[dict] = []
+    if targets.get("stop_loss"):
+        marks.append({"name": "止损", "y": targets["stop_loss"], "color": "#c0392b"})
+    for item in targets.get("targets") or []:
+        if item.get("price"):
+            marks.append({"name": f"{item.get('tier')}目标", "y": item.get("price"), "color": "#2e86c1"})
+    return marks
+
+
+def render_report_html(
+    snapshot: dict,
+    *,
+    score_card: dict | None = None,
+    decision: dict | None = None,
+    analysis: dict | None = None,
+) -> dict:
     """快照 → HTML 报告。
 
     score_card: 深通道评分卡（可选），提供时渲染评分雷达与维度条。
+    decision: 评分卡/目标价/风险门三件套（可选），提供时渲染结论先行卡与 K 线标注。
+    analysis: AI 分析产物（可选），提供时渲染 Step 0-8 章节正文。
     返回 {path, url_path, file_name}。
     """
     from jinja2 import FileSystemLoader
@@ -391,9 +548,17 @@ def render_report_html(snapshot: dict, *, score_card: dict | None = None) -> dic
     equity = _equity_view(blocks.get("equity_events"))
     institution = _institution_view(blocks.get("institution"))
     news = _news_view(blocks.get("news"))
+    peers = _peers_view(blocks.get("peers"))
+    macro = _macro_view(blocks.get("macro"))
+    forecast = _forecast_view(blocks.get("forecast"))
+
+    if kline.get("available"):
+        kline["marklines"] = _kline_marklines(decision)
 
     generated_at = datetime.now().isoformat(timespec="seconds")
     score_view = _score_card_view(score_card)
+    analysis_view = _analysis_view(analysis)
+    hero = _hero_view(decision, analysis, quote, score_view)
     html = template.render(
         code=code,
         name=name or (quote.get("名称") or code),
@@ -409,7 +574,12 @@ def render_report_html(snapshot: dict, *, score_card: dict | None = None) -> dic
         equity=equity,
         institution=institution,
         news=news,
+        peers=peers,
+        macro=macro,
+        forecast=forecast,
         score_card=score_view,
+        analysis=analysis_view,
+        hero=hero,
         kline_json=json.dumps(kline, ensure_ascii=False, default=str),
         fund_flow_json=json.dumps(fund_flow, ensure_ascii=False, default=str),
         score_json=json.dumps(score_view or {}, ensure_ascii=False, default=str),

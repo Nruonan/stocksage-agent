@@ -69,7 +69,13 @@ scripts/build_exe.py    PyInstaller 打包；run_exe.py 一体化运行入口
 
 ### 6. 个股深度报告（模板化研报，非 LLM）
 
-`POST /api/v1/report/jobs` → `api/report.py` → `services/report_job_service.py`（并发 2 线程池 + 同股票同日去重）→ `services/report_service.py` 采集 11 章节聚合 ReportSnapshot（落 `data/reports/{code}/{as_of}.json`）→ `services/report_renderer.py` + `templates/report/report.html.j2` 渲染 HTML（落 `outputs/reports/`）。前端 `StockAnalysis.vue` 深度报告 Tab 轮询 `GET /report/jobs/{id}` 进度。评分卡复用 `agents/langchain_runtime/deep_research/scoring.py`（确定性算分，LLM 不参与；6 维权重与口径见模块 docstring）。缺失维度不计入总分，总分按有效权重折算回百分制并输出 `coverage_pct`；覆盖率 <60% 时档位封顶「中性」，风险门同步禁止买入类结论。模板化研报的公司概况不落快照，由 `report_job_service._fetch_profile_for_score()` 单独取，只喂「信息完整度」维度。增量刷新：行情类章节按 as_of 当日复用，财务/报表/股东/主营/股权/机构等季度级章节按报告期（quarter_key）复用；新增报告数据入口时加进 `report_service._FETCHERS` 并确认 `_period_of` 能提取报告期。
+`POST /api/v1/report/jobs` → `api/report.py` → `services/report_job_service.py`（并发 2 线程池 + 同股票同日去重）→ `services/report_service.py` 采集 14 章节聚合 ReportSnapshot（落 `data/reports/{code}/{as_of}.json`）→ `services/report_analysis_service.py` 逐章生成 AI 分析正文（落 `{as_of}.analysis.json`）→ `services/report_renderer.py` + `templates/report/report.html.j2` 渲染 HTML（落 `outputs/reports/`）。前端 `StockAnalysis.vue` 深度报告 Tab 轮询 `GET /report/jobs/{id}` 进度（`collecting` → `analyzing` → `rendering`）。
+
+报告分三层，边界不要混：
+
+1. **数据层**（`report_service`）：14 个块 = 宏观/行情/K线/指标/财务/三大报表/资金流/股东/主营/股权事件/机构研究/同业对比/业绩预告/资讯。行情类按 as_of 当日复用，季度级按报告期（quarter_key）复用；新增数据入口时加进 `_FETCHERS` 并确认 `_period_of` 能提取报告期。
+2. **决策层**（`report_job_service._build_decision_set`）：评分卡 + 目标价 + 风险门，全部代码计算。评分卡复用 `agents/langchain_runtime/deep_research/scoring.py`（6 维权重与口径见模块 docstring）。缺失维度不计入总分，总分按有效权重折算回百分制并输出 `coverage_pct`；覆盖率 <60% 时档位封顶「中性」，风险门同步禁止买入类结论。估值维度优先用同行业中位（`peers` 块），无同业数据才回退绝对 PE。
+3. **写作层**（`report_analysis_service` + `report_prompts`）：按 Step 0-8 + 第 9 章分 10 章调 LLM，只写分析不改数字。单章失败记入 `failed` 不影响其它章；全部失败返回 None，报告降级为纯数据版并在页面标注。推理模型需留足 `max_tokens`（当前 100000，只约束上限不计费；空正文同额度重试一次），且必须流式累积——非流式 invoke 在思考链吃满额度时会返回空 content。
 
 ## 构建与开发命令
 

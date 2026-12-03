@@ -411,7 +411,7 @@ def _previous_user_question(history: list, before_idx: int) -> str:
 
 def _stream_final_answer(user_message: str, history: list, evidence_context: str) -> Iterator[dict]:
     try:
-        settings = resolve_llm_settings(temperature=0.3, max_tokens=60000)
+        settings = resolve_llm_settings(temperature=0.3, max_tokens=100000)
         yield llm_start_event("chat.general.pipeline", settings)
         started_at = start_timer()
         messages = [{"role": "system", "content": FINAL_ANSWER_PROMPT}]

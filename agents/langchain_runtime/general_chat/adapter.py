@@ -159,7 +159,7 @@ class GeneralChatAdapter:
         }
 
     def synthesize(self, state: AgentState) -> Iterator[str]:
-        settings = resolve_llm_settings(temperature=0.3, max_tokens=60000)
+        settings = resolve_llm_settings(temperature=0.3, max_tokens=100000)
         messages = [{"role": "system", "content": FINAL_ANSWER_PROMPT}]
         messages.extend(compact_history(self.history, profile="standard"))
         messages.append({"role": "system", "content": state.evidence.context_text})

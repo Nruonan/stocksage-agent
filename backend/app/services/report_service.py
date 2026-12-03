@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 # 一次性全量采集的章节顺序与展示标题
 REPORT_BLOCKS: tuple[tuple[str, str], ...] = (
+    ("macro", "宏观环境"),
     ("quote", "行情快照"),
     ("kline", "K线数据"),
     ("indicators", "技术指标"),
@@ -37,6 +38,8 @@ REPORT_BLOCKS: tuple[tuple[str, str], ...] = (
     ("main_business", "主营构成"),
     ("equity_events", "股权事件"),
     ("institution", "机构研究"),
+    ("peers", "同业对比"),
+    ("forecast", "业绩预告"),
     ("news", "资讯公告"),
 )
 
@@ -65,6 +68,11 @@ def _snapshot_dir(code: str) -> Path:
     d = _reports_root() / clean
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def snapshot_dir(code: str) -> Path:
+    """快照目录（AI 分析产物与快照同目录存放）。"""
+    return _snapshot_dir(code)
 
 
 def _today_text() -> str:
@@ -217,6 +225,41 @@ def _fetch_institution(code: str) -> dict:
     return out
 
 
+def _fetch_macro(code: str) -> dict:
+    """宏观环境（与个股无关，24h 缓存；各指标独立容错）。"""
+    from app.services import akshare_service
+
+    return akshare_service.macro_snapshot()
+
+
+def _fetch_peers(code: str) -> dict:
+    """同业对比：行业成分股估值分布。行业名取自公司概况，缺失时抛错由上层标注。"""
+    from app.services import akshare_service
+
+    profile = akshare_service.stock_profile(code)
+    industry = str(profile.get("行业") or "").strip()
+    if not industry:
+        raise RuntimeError("公司概况缺少行业字段，无法确定同业范围")
+    return akshare_service.industry_peer_stats(industry, code)
+
+
+def _fetch_forecast(code: str) -> dict:
+    """业绩预告 + 业绩快报（无数据返回空列表，非错误）。"""
+    from app.services import akshare_service
+
+    out: dict[str, Any] = {}
+    for key, fetch in (
+        ("forecast", akshare_service.stock_earnings_forecast),
+        ("express", akshare_service.stock_earnings_express),
+    ):
+        try:
+            out[key] = fetch(code)
+        except Exception as exc:
+            logger.warning("业绩 %s 采集失败（%s），按空处理", key, exc)
+            out[key] = []
+    return out
+
+
 def _fetch_news(code: str) -> dict:
     """资讯公告：个股新闻 + 公告 + 研报。"""
     from app.services import akshare_service
@@ -236,6 +279,7 @@ def _fetch_news(code: str) -> dict:
 
 
 _FETCHERS: dict[str, Callable[[str], Any]] = {
+    "macro": _fetch_macro,
     "quote": _fetch_quote,
     "kline": _fetch_kline,
     "indicators": _fetch_indicators,
@@ -246,6 +290,8 @@ _FETCHERS: dict[str, Callable[[str], Any]] = {
     "main_business": _fetch_main_business,
     "equity_events": _fetch_equity_events,
     "institution": _fetch_institution,
+    "peers": _fetch_peers,
+    "forecast": _fetch_forecast,
     "news": _fetch_news,
 }
 

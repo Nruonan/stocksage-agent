@@ -370,7 +370,7 @@
               </div>
 
               <!-- 进行中：阶段进度 -->
-              <div v-if="reportJob && (reportJobStreaming || ['pending', 'collecting', 'rendering'].includes(reportJob.status))" class="report-progress-wrap">
+              <div v-if="reportJob && (reportJobStreaming || ['pending', 'collecting', 'analyzing', 'rendering'].includes(reportJob.status))" class="report-progress-wrap">
                 <div class="report-progress-head">
                   <span>正在生成：{{ reportJob.stock_code }}</span>
                   <el-tag size="small">{{ reportStatusText }}</el-tag>
@@ -1987,13 +1987,14 @@ const reportJobStreaming = ref(false)
 let reportPollTimer = null
 
 const reportEmptyText = computed(() =>
-  stockCode.value ? '点击按钮，系统将自动采集行情、财务、报表、资金、股权与机构数据，模板化生成研报' : ''
+  stockCode.value ? '点击按钮，系统将采集行情/财务/资金/同业/宏观等数据，并由 AI 逐章撰写研报正文（约 5-10 分钟）' : ''
 )
 
 const reportStatusText = computed(() => {
   const labels = {
     pending: '排队中',
     collecting: '采集中',
+    analyzing: 'AI 分析中',
     rendering: '渲染中',
     succeeded: '已完成',
     failed: '已失败',
