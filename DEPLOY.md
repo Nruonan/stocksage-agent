@@ -35,6 +35,7 @@
 | DashScope API | Qwen 大模型推理 | 是（智能体功能） |
 | OpenAI-compatible API | LLM 兜底接入 | 否（未配置 DashScope 时可用） |
 | 东方财富妙想 API | 金融数据获取 | 是（行情/财务/资讯） |
+| Redis | 日K / 分时线二级缓存（L2） | 否（`CACHE_BACKEND=memory` 时纯进程内缓存） |
 
 ---
 
@@ -161,6 +162,11 @@ docker run -d -p 8080:80 \
 |------|------|----------|
 | 后端 API | 8000 | http://localhost:8000/docs |
 | 前端界面 | 8080 | http://localhost:8080 |
+| Redis | 6379 | 仅容器内网访问（`docker compose` 默认映射到宿主机 6379） |
+
+> Redis 只做缓存、不持久化（`--save "" --appendonly no`），容器重启后缓存自动重建。
+> 若宿主机已有 Redis 占用 6379，请修改 `docker-compose.yml` 的端口映射，或直接用
+> `CACHE_BACKEND=memory` 关闭 L2。
 
 ### 3.5 常用命令
 

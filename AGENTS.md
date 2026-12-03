@@ -4,6 +4,8 @@
 
 A 股投资分析工具：Vue3 + FastAPI + LangChain（DashScope/Qwen），行情与财务数据主链路走 akshare，妙想 API 作为兜底数据源。
 
+**当前仅支持 A 股**。港股 / 美股能力已整体下线（`akshare_market_service`、`market_name_index`、`market_code` 三个模块已删除），标的一律按 6 位 A 股代码处理。`watchlist_items` / `simulation_*` 表的 `market` 列已删除，唯一约束回落为 `(user_id, code)`；存量库需执行一次 `python backend/scripts/drop_market_column.py`（幂等，检测到 `(user_id, code)` 重复会中止并列出明细）。
+
 ## 项目结构与模块组织
 
 ```
@@ -45,7 +47,8 @@ scripts/build_exe.py    PyInstaller 打包；run_exe.py 一体化运行入口
 
 `frontend/src/api/index.js` → `/api/v1/<domain>` → `backend/app/api/<domain>.py` → `backend/app/services/<domain>_service.py` → 数据源：
 
-- `akshare_service.py` 为**主数据源**：进程级按接口分组限速、限流错误不重试直接抛出、按数据集分级 TTL 缓存，并统一把 DataFrame 转成 `list[dict]`（中文列名）。上层不得接触 pandas 对象。所有远端调用都跑在 `_AKSHARE_MAX_WORKERS` 专用线程池里并带 `AKSHARE_CALL_TIMEOUT` 超时；限速排队预计超过 `AKSHARE_THROTTLE_MAX_WAIT` 直接抛 `rate_limited`，不再无限 sleep 占住线程池。慢速全量快照（`stock_us_spot_sina` / `stock_hk_spot_sina` 逐页爬数百页，单次 5~15 分钟，远超调用方超时且 `future.cancel()` 杀不掉）走 `_slow_executor` 独立小池，并带同源准入 + `AKSHARE_SLOW_BREAKER_SECONDS` 冷却熔断：同一慢源同时只跑一份、冷却期内直接抛 `rate_limited` 让调用方降级，避免主池线程被占满拖死其它接口。
+- `akshare_service.py` 为**主数据源**：进程级按接口分组限速、限流错误不重试直接抛出、按数据集分级 TTL 缓存，并统一把 DataFrame 转成 `list[dict]`（中文列名）。上层不得接触 pandas 对象。所有远端调用都跑在 `_AKSHARE_MAX_WORKERS` 专用线程池里并带 `AKSHARE_CALL_TIMEOUT` 超时；限速排队预计超过 `AKSHARE_THROTTLE_MAX_WAIT` 直接抛 `rate_limited`，不再无限 sleep 占住线程池。慢速全量快照机制（`_slow_executor` 独立小池 + 同源准入 + `AKSHARE_SLOW_BREAKER_SECONDS` 冷却熔断）保留但当前无使用者（`_SLOW_SOURCES` 为空集），供后续新增的逐页爬取接口复用。
+- **日K缓存键与增量**：`stock_hist` 的缓存 key 是 `{代码}:{复权}`，**不含 start/end**，且始终从 `_FULL_HIST_START` 拉全量——调用方的 `days` 差异由上层 `rows[-hold:]` 切片消化。缓存过期后以 L1 过期快照的最后交易日为起点做增量（含该日，覆盖盘中变动），用 `_merge_series` 按 `日期` 去重合并；分时线同理（字段 `时间`），增量失败或为空时静默退回全量。新增调用方时不要指望本函数按 `start_date` 裁剪，也不要为不同区间另建 key，否则会退回到"每个 days 一次远端"的旧问题。
 - **新鲜度契约**：降级到过期快照时，`_mx_meta` 必须带上 `from_cache=True` 与 `stale_seconds`（`stock_spot_all_with_meta()` / `index_spot_map_with_meta()` / `market_breadth_with_meta()` 是带 meta 的入口，不带 `_with_meta` 的旧函数只返回数据）。`quality_service` 据此把 `staleness.status` 判为 `stale` 并计 `CACHE_STALE` 罚分；新增数据入口时不要再用 `from_cache=False` 硬编码掩盖降级。
 - 妙想 MX 为兜底：`utils/mx_http.py` 发请求，`services/mx_timed_cache.py` 进程内 TTL 缓存，`utils/mx_quota.py` 判定额度耗尽并降级到过期缓存，`utils/mx_fixture.py` 支持 `MX_REPLAY_FIXTURES` 离线回放。
 - 选股/自选股/模拟交易由 service 直接 `import` `skills/` 下的 `mx_xuangu`、`mx_zixuan`、`mx_moni`，**不经过 Agent**。
@@ -139,7 +142,8 @@ docker compose up -d                       # 前端 8080 / 后端 8000 / Postgre
 - 复制 `.env.example` 为 `.env`；**`.env` 含真实密钥，禁止提交**。exe 模式从可执行文件同级目录读 `.env`（`override=True`），开发模式从仓库根读取。
 - 主要变量：
   - LLM：`LLM_PROVIDER`（`dashscope-compatible` / `dashscope-native` / `openai-compatible`）、`DASHSCOPE_API_KEY`、`DASHSCOPE_MODEL`、`LLM_MODEL_ID`、`LLM_API_KEY`、`LLM_BASE_URL`、`LLM_TIMEOUT`（实际生效值为 `max(该值, 180)`）、`BUFFETT_MAX_REFLECTIONS`。
-  - 数据源：`MX_APIKEY`、`MX_API_URL`、`MX_CACHE_TTL_SECONDS`（默认 600）、`MX_REPLAY_FIXTURES`、`MX_FIXTURE_DIR`、`TAVILY_API_KEY`（`tavily_search` 工具需要）、`QUALITY_RECORD_ENABLED`、`AKSHARE_MAX_WORKERS`（默认 8）、`AKSHARE_CALL_TIMEOUT`（默认 45 秒）、`AKSHARE_THROTTLE_MAX_WAIT`（默认 30 秒）、`AKSHARE_SLOW_MAX_WORKERS`（默认 2）、`AKSHARE_SLOW_BREAKER_SECONDS`（默认 900 秒）。
+  - 数据源：`MX_APIKEY`、`MX_API_URL`、`MX_CACHE_TTL_SECONDS`（默认 600）、`MX_REPLAY_FIXTURES`、`MX_FIXTURE_DIR`、`TAVILY_API_KEY`（`tavily_search` 工具需要）、`QUALITY_RECORD_ENABLED`、`AKSHARE_MAX_WORKERS`（默认 4）、`AKSHARE_CALL_TIMEOUT`（默认 45 秒）、`AKSHARE_THROTTLE_MAX_WAIT`（默认 15 秒）、`AKSHARE_SLOW_MAX_WORKERS`（默认 2）、`AKSHARE_SLOW_BREAKER_SECONDS`（默认 900 秒）。
+  - 缓存：`CACHE_BACKEND`（`memory` 默认 / `redis`）、`CACHE_KEY_PREFIX`（默认 `stocksage`）、`CACHE_COMPRESS_THRESHOLD`（默认 65536 字节）、`REDIS_HOST` / `REDIS_PORT` / `REDIS_DB` / `REDIS_PASSWORD`。`CACHE_BACKEND=redis` 时**全部 akshare 数据集**都落 L2（财务 6h、股东/档案 24h、快照 240s、资讯 600s、日K 300s、分时 120s），Redis 任何异常自动降级，不向上抛。
   - 服务与存储：`BACKEND_HOST`、`BACKEND_PORT`（开发 8000 / exe 默认 5174）、`BACKEND_DEBUG`、`FRONTEND_PORT`、`FRONTEND_DIR`、`DATABASE_URL`、`DATA_DIR`。
 - **端口联动**：改 `BACKEND_PORT` 必须同步 `frontend/vite.config.js` 的 `proxy['/api'].target`；改后端缓存 TTL 宜同步前端 `VITE_DASHBOARD_CACHE_MS`（见 `frontend/src/views/Dashboard.vue`）。
 - `config.py` 中的 Redis 变量当前未被使用，不要据此假设有 Redis 缓存层。
