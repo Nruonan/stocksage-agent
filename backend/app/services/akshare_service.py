@@ -1587,3 +1587,417 @@ def index_minute(name: str, period: str = "1", days: int = 1) -> list[dict]:
         _cache_set("index_min", cache_key, rows)
     bars_per_day = max(1, 240 // int(period))
     return rows[-bars_per_day * max(1, days) :]
+# =============================================================================
+# 深度报告数据接口（#32~#35）：三大报表 / 业绩预告 / 资金 / 股权 / 机构 / 主营
+# 全部走既有 _call 限速与缓存，上层只看到 list[dict] / dict。
+# =============================================================================
+
+TTL_STATEMENT = 12 * 3600.0
+TTL_EARNINGS = 6 * 3600.0
+TTL_FUND_FLOW = 3600.0
+TTL_LHB = 1800.0
+TTL_MARGIN = 6 * 3600.0
+TTL_DIVIDEND = 12 * 3600.0
+TTL_RESTRICTED = 12 * 3600.0
+TTL_HOLD_CHANGE = 6 * 3600.0
+TTL_INSTITUTE = 1800.0
+TTL_FUND_HOLD = 12 * 3600.0
+TTL_MAIN_BIZ = 12 * 3600.0
+
+def _sina_prefixed(code: str) -> str:
+    """新浪三大报表接口需要 sh/sz/bj 前缀。"""
+    target = (code or "").strip().lower()
+    if target.startswith(("sh", "sz", "bj")):
+        return target
+    if target.startswith(("6", "9")):
+        return f"sh{target}"
+    if target.startswith(("4", "8")):
+        return f"bj{target}"
+    return f"sz{target}"
+
+
+def stock_financial_statement(code: str, indicator: str = "资产负债表") -> list[dict]:
+    """新浪三大报表（资产负债表/利润表/现金流量表），按报告日倒序，12h 缓存。"""
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_financial_report_sina")
+    if indicator not in ("资产负债表", "利润表", "现金流量表"):
+        raise AkshareError(
+            f"不支持的报表类型 {indicator}（可选 资产负债表/利润表/现金流量表）",
+            kind="not_found",
+            source="stock_financial_report_sina",
+        )
+
+    def miss() -> list[dict]:
+        import akshare as ak
+
+        df = _call(
+            "default",
+            "stock_financial_report_sina",
+            ak.stock_financial_report_sina,
+            symbol=_sina_prefixed(target),
+            indicator=indicator,
+            retries=1,
+        )
+        rows = _records(df)
+        if not rows:
+            raise AkshareError(
+                f"未获取到 {target} 的{indicator}", kind="not_found", source="stock_financial_report_sina"
+            )
+        return rows
+
+    return _cached_single_flight("statement", f"{target}:{indicator}", TTL_STATEMENT, miss)
+
+
+def _report_period_candidates(count: int = 4) -> list[str]:
+    """最近的若干报告期（含当前未披露完的），供业绩预告/快报按期回退。"""
+    today = date.today()
+    periods: list[str] = []
+    year = today.year
+    while len(periods) < count:
+        for month_day in ("1231", "0930", "0630", "0331"):
+            periods.append(f"{year}{month_day}")
+        year -= 1
+    return periods[:count]
+
+
+def _filter_by_code(rows: list[dict], code: str) -> list[dict]:
+    """批量接口按代码过滤（兼容 股票代码/证券代码/公司代码 三种列名）。"""
+    return [
+        row
+        for row in rows
+        if str(row.get("股票代码") or row.get("证券代码") or row.get("公司代码") or "") == code
+    ]
+
+
+def stock_earnings_forecast(code: str) -> list[dict]:
+    """业绩预告（东财 stock_yjyg_em），按最近 4 个报告期回退，6h 缓存。
+
+    接口按报告期返回全市场数据，本地按代码过滤；无预告时返回空列表（非错误）。
+    """
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_yjyg_em")
+
+    def miss() -> list[dict]:
+        import akshare as ak
+
+        last_error: Optional[AkshareError] = None
+        for period in _report_period_candidates(4):
+            try:
+                rows = _records(
+                    _call("datacenter", "stock_yjyg_em", ak.stock_yjyg_em, date=period, retries=0)
+                )
+            except AkshareError as exc:
+                if exc.kind == "rate_limited":
+                    raise
+                last_error = exc
+                continue
+            matched = _filter_by_code(rows, target)
+            if matched:
+                return matched
+        if last_error is not None and last_error.kind != "not_found":
+            raise AkshareError(
+                f"未获取到 {target} 的业绩预告：{last_error}", kind="network", source="stock_yjyg_em"
+            ) from last_error
+        return []
+
+    return _cached_single_flight("earnings_forecast", target, TTL_EARNINGS, miss)
+
+
+def stock_earnings_express(code: str) -> list[dict]:
+    """业绩快报（东财 stock_yjkb_em），按最近 4 个报告期回退，6h 缓存；无快报返回空列表。"""
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_yjkb_em")
+
+    def miss() -> list[dict]:
+        import akshare as ak
+
+        last_error: Optional[AkshareError] = None
+        for period in _report_period_candidates(4):
+            try:
+                rows = _records(
+                    _call("datacenter", "stock_yjkb_em", ak.stock_yjkb_em, date=period, retries=0)
+                )
+            except AkshareError as exc:
+                if exc.kind == "rate_limited":
+                    raise
+                last_error = exc
+                continue
+            matched = _filter_by_code(rows, target)
+            if matched:
+                return matched
+        if last_error is not None and last_error.kind != "not_found":
+            raise AkshareError(
+                f"未获取到 {target} 的业绩快报：{last_error}", kind="network", source="stock_yjkb_em"
+            ) from last_error
+        return []
+
+    return _cached_single_flight("earnings_express", target, TTL_EARNINGS, miss)
+
+
+def stock_fund_flow(code: str, days: int = 30) -> list[dict]:
+    """个股资金流向（东财 hist，按 market 参数取沪/深），1h 缓存，返回最近 days 条。"""
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_fund_flow_individual_hist_em")
+    market = "sh" if target.startswith(("6", "9")) else ("bj" if target.startswith(("4", "8")) else "sz")
+
+    def miss() -> list[dict]:
+        import akshare as ak
+
+        rows = _records(
+            _call(
+                "push2",
+                "stock_fund_flow_individual_hist_em",
+                ak.stock_fund_flow_individual_hist_em,
+                symbol=target,
+                market=market,
+                retries=1,
+            )
+        )
+        if not rows:
+            raise AkshareError(
+                f"未获取到 {target} 的资金流向", kind="not_found", source="stock_fund_flow_individual_hist_em"
+            )
+        return rows
+
+    rows = _cached_single_flight("fund_flow", target, TTL_FUND_FLOW, miss)
+    return rows[-max(1, int(days)) :]
+
+
+def stock_lhb_detail(code: str, days: int = 90) -> list[dict]:
+    """龙虎榜明细（东财），近 days 日历日内按代码过滤，30min 缓存；未上榜返回空列表。"""
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_lhb_detail_em")
+    end = date.today()
+    start = end.fromordinal(end.toordinal() - max(1, int(days)))
+
+    def miss() -> list[dict]:
+        import akshare as ak
+
+        rows = _records(
+            _call(
+                "datacenter",
+                "stock_lhb_detail_em",
+                ak.stock_lhb_detail_em,
+                start_date=start.strftime("%Y%m%d"),
+                end_date=end.strftime("%Y%m%d"),
+                retries=0,
+            )
+        )
+        return [row for row in rows if str(row.get("代码") or "") == target]
+
+    return _cached_single_flight("lhb", f"{target}:{days}", TTL_LHB, miss)
+
+
+def stock_margin_detail(code: str) -> dict:
+    """融资融券明细（沪深交易所按日全量 + 本地过滤），6h 缓存。
+
+    交易所数据 T+1 且当日未必披露，按最近 5 个自然日逐日回退；无记录返回 rows=[]。
+    """
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_margin_detail")
+
+    def miss() -> dict:
+        import akshare as ak
+
+        last_error: Optional[AkshareError] = None
+        offset = 1
+        while offset <= 5:
+            d = date.today().fromordinal(date.today().toordinal() - offset).strftime("%Y%m%d")
+            try:
+                if target.startswith(("6", "9")):
+                    rows = _records(
+                        _call("datacenter", "stock_margin_detail_sse", ak.stock_margin_detail_sse, date=d, retries=0)
+                    )
+                    code_col = "标的证券代码"
+                else:
+                    rows = _records(
+                        _call("datacenter", "stock_margin_detail_szse", ak.stock_margin_detail_szse, date=d, retries=0)
+                    )
+                    code_col = "证券代码"
+            except AkshareError as exc:
+                if exc.kind == "rate_limited":
+                    raise
+                last_error = exc
+                offset += 1
+                continue
+            matched = [row for row in rows if str(row.get(code_col) or "") == target]
+            if matched:
+                return {"date": d, "rows": matched}
+            offset += 1
+        if last_error is not None:
+            raise AkshareError(
+                f"未获取到 {target} 的融资融券明细：{last_error}", kind="network", source="stock_margin_detail"
+            ) from last_error
+        return {"date": "", "rows": []}
+
+    return _cached_single_flight("margin", target, TTL_MARGIN, miss)
+
+
+def stock_dividend_detail(code: str) -> list[dict]:
+    """分红送转历史（东财 datacenter），12h 缓存，按公告日期倒序。"""
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_history_dividend_detail")
+
+    def miss() -> list[dict]:
+        import akshare as ak
+
+        return _records(
+            _call(
+                "datacenter",
+                "stock_history_dividend_detail",
+                ak.stock_history_dividend_detail,
+                symbol=target,
+                indicator="分红",
+                retries=1,
+            )
+        )
+
+    return _cached_single_flight("dividend", target, TTL_DIVIDEND, miss)
+
+
+def stock_restricted_release(code: str) -> list[dict]:
+    """限售解禁队列（东财），12h 缓存；无记录返回空列表。"""
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_restricted_release_queue_em")
+
+    def miss() -> list[dict]:
+        import akshare as ak
+
+        return _records(
+            _call(
+                "push2",
+                "stock_restricted_release_queue_em",
+                ak.stock_restricted_release_queue_em,
+                symbol=target,
+                retries=1,
+            )
+        )
+
+    return _cached_single_flight("restricted", target, TTL_RESTRICTED, miss)
+
+
+def stock_hold_change(code: str) -> list[dict]:
+    """董监高持股变动（交易所按市场分接口），6h 缓存；无变动返回空列表。
+
+    深交所接口历史版本偶发列缺失崩溃，失败按空数据处理（不阻断报告生成）。
+    """
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_share_hold_change")
+
+    def miss() -> list[dict]:
+        import akshare as ak
+
+        if target.startswith(("6", "9")):
+            return _records(
+                _call(
+                    "datacenter",
+                    "stock_share_hold_change_sse",
+                    ak.stock_share_hold_change_sse,
+                    symbol=target,
+                    retries=0,
+                )
+            )
+        try:
+            rows = _records(
+                _call(
+                    "datacenter",
+                    "stock_share_hold_change_szse",
+                    ak.stock_share_hold_change_szse,
+                    symbol=target,
+                    retries=0,
+                )
+            )
+        except AkshareError as exc:
+            logger.warning("深交所高管持股变动不可用（%s），按空数据处理", exc)
+            return []
+        return [row for row in rows if str(row.get("证券代码") or "") == target]
+
+    return _cached_single_flight("hold_change", target, TTL_HOLD_CHANGE, miss)
+
+
+def stock_institute_recommend(code: str) -> list[dict]:
+    """机构评级（东财全量最新评级 + 本地按代码过滤），30min 缓存。"""
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_institute_recommend")
+
+    def miss() -> list[dict]:
+        import akshare as ak
+
+        rows = _records(
+            _call(
+                "datacenter",
+                "stock_institute_recommend",
+                ak.stock_institute_recommend,
+                symbol="最新投资评级",
+                retries=1,
+            )
+        )
+        return [row for row in rows if str(row.get("股票代码") or "") == target]
+
+    return _cached_single_flight("institute", target, TTL_INSTITUTE, miss)
+
+
+def stock_fund_hold(code: str) -> list[dict]:
+    """基金持仓（东财按最新报告期全量 + 本地过滤），12h 缓存；无记录返回空列表。"""
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_report_fund_hold")
+
+    def miss() -> list[dict]:
+        import akshare as ak
+
+        last_error: Optional[AkshareError] = None
+        for period in _report_period_candidates(3):
+            try:
+                rows = _records(
+                    _call(
+                        "datacenter",
+                        "stock_report_fund_hold",
+                        ak.stock_report_fund_hold,
+                        symbol="基金持仓",
+                        date=period,
+                        retries=0,
+                    )
+                )
+            except AkshareError as exc:
+                if exc.kind == "rate_limited":
+                    raise
+                last_error = exc
+                continue
+            matched = _filter_by_code(rows, target)
+            if matched:
+                return matched
+        if last_error is not None and last_error.kind != "not_found":
+            raise AkshareError(
+                f"未获取到 {target} 的基金持仓：{last_error}", kind="network", source="stock_report_fund_hold"
+            ) from last_error
+        return []
+
+    return _cached_single_flight("fund_hold", target, TTL_FUND_HOLD, miss)
+
+
+def stock_main_business(code: str) -> list[dict]:
+    """主营构成（东财，SH/SZ 前缀），12h 缓存。"""
+    target = (code or "").strip()
+    if not target:
+        raise AkshareError("股票代码不能为空", kind="not_found", source="stock_zygc_em")
+
+    def miss() -> list[dict]:
+        import akshare as ak
+
+        prefix = "SH" if target.startswith(("6", "9")) else ("BJ" if target.startswith(("4", "8")) else "SZ")
+        return _records(
+            _call("push2", "stock_zygc_em", ak.stock_zygc_em, symbol=f"{prefix}{target}", retries=1)
+        )
+
+    return _cached_single_flight("main_biz", target, TTL_MAIN_BIZ, miss)
