@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>{{ name }}（{{ code }}）深度研究报告 · {{ as_of }}</title>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+<style>
+  :root { --line: #e5e7eb; --muted: #6b7280; --up: #c0392b; --down: #16a085; }
+  * { box-sizing: border-box; }
+  body { font-family: "Microsoft YaHei", "PingFang SC", sans-serif; margin: 0; background: #f6f7f9; color: #1f2937; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 24px 16px 64px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 20px 24px; margin-bottom: 18px; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  h2 { font-size: 17px; margin: 0 0 12px; border-left: 4px solid #2563eb; padding-left: 10px; }
+  .sub { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+  .quote-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 16px; font-size: 13px; }
+  .quote-grid .item b { display: block; color: var(--muted); font-weight: 400; font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { border-bottom: 1px solid var(--line); padding: 7px 8px; text-align: left; white-space: nowrap; }
+  th { background: #f9fafb; font-weight: 600; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px; background: #eff6ff; color: #2563eb; margin-right: 6px; }
+  .muted { color: var(--muted); }
+  .chart { width: 100%; height: 420px; }
+  .chart-sm { width: 100%; height: 240px; }
+  .disclaimer { font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); padding-top: 12px; line-height: 1.7; }
+  .score-bar { display: flex; align-items: center; gap: 8px; margin: 6px 0; font-size: 13px; }
+  .score-bar .bar { flex: 1; height: 10px; background: #eef2f7; border-radius: 5px; overflow: hidden; }
+  .score-bar .bar i { display: block; height: 100%; background: #2563eb; }
+  ul.plain { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.9; }
+  @media print { .card { break-inside: avoid; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="card">
+    <h1>{{ name }}（{{ code }}）深度研究报告</h1>
+    <div class="sub">
+      数据时点 {{ as_of }} · 生成于 {{ generated_at }}
+      {% if quote.get('最新价') %} · 最新价 <b>{{ quote['最新价'] }}</b>
+        {% if quote.get('涨跌幅') is not none %}（{{ quote['涨跌幅'] }}%）{% endif %}{% endif %}
+    </div>
+    <div class="quote-grid">
+      {% for f in ['今开','最高','最低','昨收','成交量','成交额','换手率','量比','市盈率-动态','市净率','总市值','流通市值','60日涨跌幅','年初至今涨跌幅'] %}
+        {% if quote.get(f) is not none %}
+        <div class="item"><b>{{ f }}</b>{{ quote[f] }}</div>
+        {% endif %}
+      {% endfor %}
+    </div>
+  </div>
+
+  {% if score_card and score_card.get('total') is not none %}
+  <div class="card">
+    <h2>综合评分（6 维 100 分制）</h2>
+    <div style="display:flex; gap:24px; align-items:flex-start;">
+      <div id="scoreRadar" class="chart-sm" style="max-width:360px;"></div>
+      <div style="flex:1;">
+        {% for dim in score_card['dimensions'] %}
+        <div class="score-bar">
+          <span style="width:110px;">{{ dim['label'] }}</span>
+          <span class="bar"><i style="width: {{ (dim['score'] / dim['weight'] * 100) if dim['weight'] else 0 }}%"></i></span>
+          <span class="num">{{ dim['score'] }}/{{ dim['weight'] }}</span>
+        </div>
+        {% endfor %}
+        <div class="sub" style="margin-top:10px;">总分 {{ score_card['total'] }} / 100 · {{ score_card.get('tier') or '' }}</div>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% if kline.available %}
+  <div class="card">
+    <h2>行情走势与信号速览</h2>
+    {% if kline.signal_summary %}<div class="sub">{{ kline.signal_summary }}</div>{% endif %}
+    <div id="klineChart" class="chart"></div>
+  </div>
+  {% endif %}
+
+  {% if financial.rows %}
+  <div class="card">
+    <h2>财务摘要（报告期 {{ financial.period }}）</h2>
+    <table>
+      <thead><tr><th>指标</th><th class="num">数值</th></tr></thead>
+      <tbody>
+        {% for r in financial.rows %}
+        <tr><td>{{ r.name }}</td><td class="num">{{ r.value }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% for t in statements %}
+  <div class="card">
+    <h2>{{ t.name }}（最近 {{ t.periods | length }} 期）</h2>
+    <table>
+      <thead><tr><th>项目</th>{% for p in t.periods %}<th class="num">{{ p }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for item in t['items'] %}
+        <tr>
+          <td>{{ item['field'] }}</td>
+          {% for v in item['values'] %}<td class="num">{{ '—' if v is none else v }}</td>{% endfor %}
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endfor %}
+
+  {% if fund_flow.available %}
+  <div class="card">
+  <div class="card">
+    <h2>资金流向（近 20 日主力净流入）</h2>
+    <div id="fundFlowChart" class="chart-sm"></div>
+    <table style="margin-top:10px;">
+      <thead><tr><th>日期</th><th class="num">主力净额</th><th class="num">主力占比%</th></tr></thead>
+      <tbody>
+        {% for r in fund_flow.rows %}
+        <tr><td>{{ r['日期'] }}</td><td class="num">{{ r['主力净流入-净额'] }}</td><td class="num">{{ r['主力净流入-净占比'] }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if holders %}
+  <div class="card">
+    <h2>十大股东</h2>
+    <table>
+      <thead><tr><th>股东名称</th><th>股份类型</th><th class="num">持股数量</th><th class="num">持股比例</th></tr></thead>
+      <tbody>
+        {% for r in holders %}
+        <tr>
+          <td>{{ r.get('股东名称', '—') }}</td>
+          <td>{{ r.get('股份类型', '—') }}</td>
+          <td class="num">{{ r.get('持股数量', '—') }}</td>
+          <td class="num">{{ r.get('持股比例', '—') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if main_biz.rows %}
+  <div class="card">
+    <h2>主营构成{% if main_biz.periods %}（{{ main_biz.periods | join(' / ') }}）{% endif %}</h2>
+    <table>
+      <thead><tr><th>报告期</th><th>分类</th><th>构成</th><th class="num">主营收入</th><th class="num">收入比例</th></tr></thead>
+      <tbody>
+        {% for r in main_biz.rows %}
+        <tr>
+          <td>{{ r.get('报告日期', '—') }}</td>
+          <td>{{ r.get('分类类型', '—') }}</td>
+          <td>{{ r.get('主营构成', '—') }}</td>
+          <td class="num">{{ r.get('主营收入', '—') }}</td>
+          <td class="num">{{ r.get('收入比例', '—') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  {% if equity.dividends or equity.restricted or equity.hold_changes %}
+  <div class="card">
+    <h2>股权事件</h2>
+    {% if equity.dividends %}
+    <div class="sub">分红送转</div>
+    <table>
+      <thead><tr><th>公告日期</th><th class="num">送股</th><th class="num">转增</th><th class="num">派息(每10股)</th><th>进度</th><th>除权除息日</th></tr></thead>
+      <tbody>
+        {% for r in equity.dividends %}
+        <tr>
+          <td>{{ r.get('公告日期', '—') }}</td>
+          <td class="num">{{ r.get('送股', '—') }}</td>
+          <td class="num">{{ r.get('转增', '—') }}</td>
+          <td class="num">{{ r.get('派息', '—') }}</td>
+          <td>{{ r.get('进度', '—') }}</td>
+          <td>{{ r.get('除权除息日') or '—' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    {% if equity.restricted %}
+    <div class="sub" style="margin-top:14px;">限售解禁</div>
+    <table>
+      <thead><tr><th>解禁时间</th><th class="num">解禁数量</th><th class="num">占总市值%</th><th>限售股类型</th></tr></thead>
+      <tbody>
+        {% for r in equity.restricted %}
+        <tr>
+          <td>{{ r.get('解禁时间', '—') }}</td>
+          <td class="num">{{ r.get('解禁数量', '—') }}</td>
+          <td class="num">{{ r.get('占总市值比例', '—') }}</td>
+          <td>{{ r.get('限售股类型', '—') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    {% if equity.hold_changes %}
+    <div class="sub" style="margin-top:14px;">董监高持股变动</div>
+    <table>
+      <thead><tr><th>姓名</th><th>职务</th><th class="num">变动数</th><th class="num">均价</th><th>变动日期</th><th>变动原因</th></tr></thead>
+      <tbody>
+        {% for r in equity.hold_changes %}
+        <tr>
+          <td>{{ r.get('姓名') or r.get('董监高姓名', '—') }}</td>
+          <td>{{ r.get('职务', '—') }}</td>
+          <td class="num">{{ r.get('变动数') or r.get('变动股份数量', '—') }}</td>
+          <td class="num">{{ r.get('本次变动平均价格') or r.get('成交均价', '—') }}</td>
+          <td>{{ r.get('变动日期', '—') }}</td>
+          <td>{{ r.get('变动原因', '—') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if institution.ratings or institution.fund_hold or institution.margin.rows or institution.lhb %}
+  <div class="card">
+    <h2>机构研究</h2>
+    {% if institution.ratings %}
+    <div class="sub">机构评级（最新 {{ institution.ratings | length }} 条）</div>
+    <table>
+      <thead><tr><th>评级日期</th><th>机构</th><th>评级</th><th class="num">目标价</th><th>分析师</th></tr></thead>
+      <tbody>
+        {% for r in institution.ratings %}
+        <tr>
+          <td>{{ r.get('评级日期', '—') }}</td>
+          <td>{{ r.get('评级机构', '—') }}</td>
+          <td><span class="tag">{{ r.get('最新评级', '—') }}</span></td>
+          <td class="num">{{ r.get('目标价') or '—' }}</td>
+          <td>{{ r.get('分析师', '—') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    {% if institution.fund_hold %}
+    <div class="sub" style="margin-top:14px;">基金持仓</div>
+    <table>
+      <thead><tr><th>报告期</th><th class="num">持有基金家数</th><th class="num">持股总数</th><th class="num">持股市值</th><th>持股变化</th></tr></thead>
+      <tbody>
+        {% for r in institution.fund_hold %}
+        <tr>
+          <td>{{ r.get('报告期', '—') }}</td>
+          <td class="num">{{ r.get('持有基金家数', '—') }}</td>
+          <td class="num">{{ r.get('持股总数', '—') }}</td>
+          <td class="num">{{ r.get('持股市值', '—') }}</td>
+          <td>{{ r.get('持股变化', '—') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    {% if institution.margin.rows %}
+    <div class="sub" style="margin-top:14px;">融资融券（{{ institution.margin.date }}）</div>
+    <table>
+      <thead><tr>{% for k, v in institution['margin']['rows'][0].items() %}<th class="num">{{ k }}</th>{% endfor %}</tr></thead>
+      <tbody><tr>{% for k, v in institution['margin']['rows'][0].items() %}<td class="num">{{ v }}</td>{% endfor %}</tr></tbody>
+    </table>
+    {% endif %}
+    {% if institution.lhb %}
+    <div class="sub" style="margin-top:14px;">龙虎榜（近 90 日）</div>
+    <table>
+      <thead><tr><th>上榜日</th><th class="num">净买额</th><th>上榜原因</th></tr></thead>
+      <tbody>
+        {% for r in institution.lhb %}
+        <tr><td>{{ r.get('上榜日', '—') }}</td><td class="num">{{ r.get('龙虎榜净买额', '—') }}</td><td>{{ r.get('上榜原因', '—') }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  {% if news.news or news.notices or news.research %}
+  <div class="card">
+    <h2>资讯公告</h2>
+    {% if news.news %}
+    <div class="sub">个股资讯</div>
+    <ul class="plain">
+      {% for r in news.news %}
+      <li>{{ r.get('发布时间', '') }} {{ r.get('新闻标题', '') }} <span class="muted">{{ r.get('文章来源', '') }}</span></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if news.notices %}
+    <div class="sub" style="margin-top:12px;">公司公告</div>
+    <ul class="plain">
+      {% for r in news.notices %}
+      <li>{{ r.get('公告日期', '') }} {{ r.get('公告标题', '') }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if news.research %}
+    <div class="sub" style="margin-top:12px;">研报</div>
+    <ul class="plain">
+      {% for r in news.research %}
+      <li>{{ r.get('发布日期', '') }} {{ r.get('报告名称') or r.get('标题', '') }} <span class="muted">{{ r.get('研究机构', '') }}</span></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </div>
+  {% endif %}
+
+  <div class="card">
+    <div class="disclaimer">
+      免责声明：本报告由系统基于公开数据自动生成，数据可能存在延迟或缺失，章节缺失处已在生成日志中标注。
+      本报告不构成任何投资建议，据此操作风险自负。市场有风险，投资需谨慎。
+    </div>
+  </div>
+
+</div>
+
+<script>
+{% if kline.available %}
+const KD = {{ kline_json | safe }};
+const up = '#c0392b', down = '#16a085';
+function candleStyle(data) { return data[1] >= data[0] ? up : down; }
+const klineChart = echarts.init(document.getElementById('klineChart'));
+klineChart.setOption({
+  animation: false,
+  axisPointer: { link: [{ xAxisIndex: 'all' }] },
+  tooltip: { trigger: 'axis', confine: true },
+  legend: { data: ['日K', 'MACD', 'KDJ-K', 'RSI6'], top: 0 },
+  grid: [
+    { left: 60, right: 20, top: 28, height: 180 },
+    { left: 60, right: 20, top: 226, height: 60 },
+    { left: 60, right: 20, top: 300, height: 50 },
+    { left: 60, right: 20, top: 364, height: 44 },
+  ],
+  xAxis: [0, 1, 2, 3].map(i => ({
+    type: 'category', data: KD.dates, gridIndex: i, show: i === 3,
+  })),
+  yAxis: [
+    { scale: true, gridIndex: 0 },
+    { scale: true, gridIndex: 1, axisLabel: { formatter: v => (v / 1e6) + 'M' } },
+    { scale: true, gridIndex: 2 },
+    { scale: true, gridIndex: 3, interval: 2, max: 100, min: 0 },
+  ],
+  dataZoom: [
+    { type: 'inside', xAxisIndex: [0, 1, 2, 3], start: 40, end: 100 },
+  ],
+  series: [
+    { name: '日K', type: 'candlestick', data: KD.k, itemStyle: { color: up, color0: down, borderColor: up, borderColor0: down }, xAxisIndex: 0, yAxisIndex: 0 },
+    { name: '成交量', type: 'bar', data: KD.vols.map((v, i) => ({ value: v, itemStyle: { color: candleStyle(KD.k[i]) } })), xAxisIndex: 1, yAxisIndex: 1 },
+    { name: 'MACD', type: 'bar', data: KD.macd.map(m => m[2]), xAxisIndex: 2, yAxisIndex: 2, itemStyle: { color: p => p.value >= 0 ? up : down } },
+    { name: 'KDJ-K', type: 'line', data: KD.kdj.map(m => m[0]), xAxisIndex: 3, yAxisIndex: 3, showSymbol: false, lineStyle: { width: 1 } },
+    { name: 'RSI6', type: 'line', data: KD.rsi.map(m => m[0]), xAxisIndex: 3, yAxisIndex: 3, showSymbol: false, lineStyle: { width: 1 } },
+  ],
+});
+{% endif %}
+
+{% if fund_flow.available %}
+const FF = {{ fund_flow_json | safe }};
+const ffChart = echarts.init(document.getElementById('fundFlowChart'));
+ffChart.setOption({
+  animation: false,
+  tooltip: { trigger: 'axis', confine: true },
+  grid: { left: 70, right: 20, top: 16, bottom: 24 },
+  xAxis: { type: 'category', data: FF.dates },
+  yAxis: [
+    { type: 'value', axisLabel: { formatter: v => (v / 1e8).toFixed(1) + '亿' } },
+    { type: 'value', axisLabel: { formatter: '{value}%' } },
+  ],
+  series: [
+    { name: '主力净额', type: 'bar', data: FF.main_net.map(v => ({ value: v, itemStyle: { color: v >= 0 ? '#c0392b' : '#16a085' } })) },
+    { name: '主力占比', type: 'line', yAxisIndex: 1, data: FF.main_pct, showSymbol: false, lineStyle: { width: 1.2 } },
+  ],
+});
+{% endif %}
+
+{% if score_card and score_card.get('dimensions') %}
+const SC = {{ score_json | safe }};
+const dims = SC.dimensions || [];
+const radarIndicator = dims.map(d => ({ name: d.label || d.key, max: d.weight }));
+const radarValue = dims.map(d => d.score);
+const radarChart = echarts.init(document.getElementById('scoreRadar'));
+radarChart.setOption({
+  radar: { indicator: radarIndicator, radius: '68%' },
+  series: [{ type: 'radar', data: [{ value: radarValue, name: '得分', areaStyle: { opacity: 0.25 } }] }],
+});
+{% endif %}
+</script>
+</body>
+</html>

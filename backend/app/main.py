@@ -51,6 +51,7 @@ from app.models.conversation import ConversationMessage, ConversationSession  # 
 from app.models.analysis_run import AnalysisArtifact, AnalysisEvent, AnalysisRun  # noqa: F401 — 确保分析任务表创建
 from app.models.session_insight import SessionInsight  # noqa: F401 — 确保会话洞察表创建
 from app.models.quality import QualityCheckResult  # noqa: F401 — 确保质量检查记录表创建
+from app.models.report_job import ReportJob  # noqa: F401 — 确保深度报告任务表创建
 from app.models.watchlist import WatchlistItem  # noqa: F401 — 确保自选股表创建
 from app.models.simulation import (  # noqa: F401 — 确保模拟交易四表创建
     SimulationAccount,
@@ -206,6 +207,7 @@ from app.api.auth import router as auth_router
 from app.api.quality import router as quality_router
 from app.api.search import router as search_router
 from app.api.insights import router as insights_router
+from app.api.report import router as report_router
 
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(preferences_router, prefix="/api/v1")
@@ -227,6 +229,7 @@ app.include_router(system_browser_router, prefix="/api/v1")
 app.include_router(quality_router, prefix="/api/v1")
 app.include_router(search_router, prefix="/api/v1")
 app.include_router(insights_router, prefix="/api/v1")
+app.include_router(report_router, prefix="/api/v1")
 
 # =========================================================================
 # 前端静态文件服务（exe 模式或 FRONTEND_DIR 指定时启用）
