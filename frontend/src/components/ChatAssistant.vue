@@ -96,6 +96,50 @@
         </div>
       </div>
 
+      <!-- 通用对话：标的上下文行，可自行搜索选择或清除 -->
+      <div v-if="props.context === 'general'" class="stock-context-row">
+        <template v-if="stockCodeAvailable">
+          <el-tag size="large" closable @close="clearStockContext">
+            <span class="stock-context-name">{{ stockName || '未命名标的' }}</span>
+            <span class="stock-context-code">{{ props.stockCode }}</span>
+          </el-tag>
+        </template>
+        <template v-else>
+          <el-input
+            v-model="stockSearchInput"
+            placeholder="选择标的（可选）：600519 / 贵州茅台 / 00700 / AAPL，回车搜索"
+            size="default"
+            clearable
+            @keyup.enter="searchStockCandidates"
+          >
+            <template #prefix>
+              <el-icon><Search /></el-icon>
+            </template>
+          </el-input>
+          <el-button
+            class="stock-search-btn"
+            size="default"
+            :loading="stockSearchLoading"
+            @click="searchStockCandidates"
+          >
+            搜索
+          </el-button>
+        </template>
+        <!-- 名称/代码联想列表（A股名称、港股/美股代码），与个股页搜索逻辑一致 -->
+        <div v-if="stockSearchResults.length" class="stock-search-results">
+          <div
+            v-for="item in stockSearchResults"
+            :key="item.storage_code"
+            class="stock-search-result"
+            @click="pickStockCandidate(item)"
+          >
+            <el-tag size="small" type="info">{{ stockMarketLabel(item.market) }}</el-tag>
+            <span class="stock-result-code">{{ item.code }}</span>
+            <span class="stock-result-name">{{ item.name || '—' }}</span>
+          </div>
+        </div>
+      </div>
+
       <div class="chat-input-area">
         <div class="chat-input-row">
           <div class="chat-input-box">
@@ -132,7 +176,7 @@
           </div>
           <el-tooltip
             v-if="props.context === 'general'"
-            :content="deepResearchEnabled ? '关闭深度研究（约 1~3 分钟，多智能体并行分析）' : '开启深度研究（约 1~3 分钟，多智能体并行分析，仅个股可用）'"
+            :content="deepResearchEnabled ? '关闭深度研究（约 1~3 分钟，多智能体并行分析）' : (stockCodeAvailable ? '开启深度研究（约 1~3 分钟，多智能体并行分析）' : '开启深度研究前请先在下方选择标的')"
             placement="top"
           >
             <button
@@ -194,9 +238,11 @@ import {
   MagicStick,
   Plus,
   Promotion,
+  Search,
   UserFilled,
 } from '@element-plus/icons-vue'
 import { createChatChannel } from '@/api/chatWs'
+import api from '@/api'
 import { scopedStorageKey } from '@/utils/auth'
 import HistoryDrawer from './HistoryDrawer.vue'
 import ChatEvidence from './ChatEvidence.vue'
@@ -250,13 +296,104 @@ function applySessionId(id) {
 
 const sessionId = ref(readStoredSessionId())
 const buffettToolEnabled = ref(false)
-// 深度研究开关：仅个股上下文可用（无标的代码时置灰），显式触发走深通道
+// 深度研究开关：需先选定标的（无标的代码时置灰），显式触发走深通道
 const deepResearchEnabled = ref(false)
 const stockCodeAvailable = computed(() => Boolean((props.stockCode || '').trim()))
 const deepModeActive = computed(() => deepResearchEnabled.value && stockCodeAvailable.value)
 const selectedTools = computed(() =>
   props.context === 'general' && buffettToolEnabled.value ? ['buffett'] : []
 )
+
+// —— 通用对话：标的选择（输入框上方搜索行），route query 仅作初始值 ——
+const emit = defineEmits(['stock-context-change'])
+const stockSearchInput = ref('')
+const stockSearchLoading = ref(false)
+const stockSearchResults = ref([])
+
+const STOCK_MARKET_LABELS = { cn: 'A股', hk: '港股', us: '美股' }
+
+function stockMarketLabel(market) {
+  return STOCK_MARKET_LABELS[market] || market
+}
+
+/** 与个股页一致的输入解析：显式前缀 / 6 位数字 / 裸 ticker → 内部 storage code */
+function resolveStockInput(input, market) {
+  const s = String(input || '').trim()
+  if (!s) return null
+  if (market === 'hk') {
+    const digits = s.replace(/^hk/i, '').replace(/\D/g, '')
+    return digits ? { code: 'hk' + digits, market: 'hk' } : null
+  }
+  if (market === 'us') {
+    const ticker = s.replace(/^us/i, '').trim()
+    return ticker ? { code: 'us' + ticker.toUpperCase(), market: 'us' } : null
+  }
+  if (market === 'cn') {
+    const digits = s.replace(/\D/g, '')
+    return digits.length === 6 ? { code: digits, market: 'cn' } : null
+  }
+  if (/^\d{6}$/.test(s)) return { code: s, market: 'cn' }
+  let m = s.match(/^hk(\d{1,5})$/i)
+  if (m) return { code: 'hk' + m[1], market: 'hk' }
+  m = s.match(/^us([a-z0-9.\-]+)$/i)
+  if (m) return { code: 'us' + m[1].toUpperCase(), market: 'us' }
+  if (/^[a-z][a-z0-9.\-]*$/i.test(s)) return { code: 'us' + s.toUpperCase(), market: 'us' }
+  m = s.match(/^(\d{1,5})$/)
+  if (m) return { code: 'hk' + m[1].padStart(5, '0'), market: 'hk' }
+  return null
+}
+
+function unwrapData(res) {
+  return res?.data?.data ?? res?.data ?? null
+}
+
+/** 搜索标的：能直接解析成代码就选定为上下文；否则走 /market/search 给联想列表 */
+async function searchStockCandidates() {
+  const raw = String(stockSearchInput.value || '').trim()
+  if (!raw || stockSearchLoading.value) return
+
+  const resolved = resolveStockInput(raw, 'auto')
+  if (resolved) {
+    stockSearchResults.value = []
+    stockSearchInput.value = ''
+    emitStockContext(resolved.code, resolved.market, '')
+    return
+  }
+
+  stockSearchLoading.value = true
+  try {
+    const res = await api.get('/market/search', { params: { q: raw, market: 'auto', limit: 8 } })
+    const data = unwrapData(res) || {}
+    stockSearchResults.value = data.items || []
+    if (!stockSearchResults.value.length) {
+      ElMessage.warning(`未找到「${raw}」，可尝试直接输入代码（如 600519 / 00700 / AAPL）`)
+    } else if (stockSearchResults.value.length === 1) {
+      pickStockCandidate(stockSearchResults.value[0])
+    }
+  } catch (e) {
+    ElMessage.error('搜索失败：' + (e.message || '未知错误'))
+  } finally {
+    stockSearchLoading.value = false
+  }
+}
+
+/** 选中联想项 → 上报为当前标的 */
+function pickStockCandidate(item) {
+  stockSearchResults.value = []
+  stockSearchInput.value = ''
+  emitStockContext(item.storage_code, item.market, item.name || '')
+}
+
+/** 选中后上报给页面，由页面更新 route query 与标题 */
+function emitStockContext(code, market, name) {
+  const label = String(name || STOCK_MARKET_LABELS[market] || '').trim()
+  emit('stock-context-change', { code: String(code || ''), name: label })
+}
+
+/** 清除标的上下文，回到纯通用聊天 */
+function clearStockContext() {
+  emit('stock-context-change', { code: '', name: '' })
+}
 const assistantLabel = computed(() =>
   props.context === 'general' ? '金融助手' : '个股助手'
 )
@@ -937,6 +1074,76 @@ function scrollToBottom() {
 
 .streaming-text {
   color: #1a1a1a !important;
+}
+
+/* 通用对话：标的上下文行（输入框上方） */
+.stock-context-row {
+  max-width: 1000px;
+  margin: 0 auto;
+  padding: 0 24px 8px;
+}
+
+.stock-context-tag {
+  max-width: 420px;
+  height: auto;
+  padding: 6px 10px;
+  font-weight: 600;
+}
+
+.stock-context-tag .stock-context-name {
+  margin-right: 6px;
+}
+
+.stock-context-tag .stock-context-code {
+  color: #8a8f99;
+  font-weight: 400;
+  font-size: 12px;
+}
+
+.stock-context-hint {
+  margin-left: 10px;
+  color: #b0b0b0;
+  font-size: 12px;
+}
+
+.stock-search-input {
+  max-width: 560px;
+}
+
+.stock-search-btn {
+  margin-left: 10px;
+}
+
+.stock-search-results {
+  margin-top: 8px;
+  padding: 4px;
+  background: #ffffff;
+  border: 1px solid #e5e5e5;
+  border-radius: 10px;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+}
+
+.stock-search-result {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.stock-search-result:hover {
+  background: #f2f6ff;
+}
+
+.stock-result-code {
+  font-weight: 600;
+  color: #1a1a1a;
+}
+
+.stock-result-name {
+  color: #5b6472;
 }
 
 /* 底部输入区：输入框 + 右侧工具按钮 */
