@@ -19,7 +19,7 @@ router = APIRouter(prefix="/simulation", tags=["模拟交易"])
 class PlaceOrderRequest(BaseModel):
     """下单请求"""
     trade_type: str = Field(..., description="交易类型: buy(买入) / sell(卖出)", pattern="^(buy|sell)$")
-    stock_code: str = Field(..., description="股票代码（A股6位 / 港股 hk00700 / 美股 usAAPL）", min_length=1, max_length=16)
+    stock_code: str = Field(..., description="股票代码（6 位 A 股代码）", min_length=1, max_length=16)
     quantity: int = Field(..., description="委托数量（100的整数倍）", gt=0)
     price: Optional[float] = Field(default=None, gt=0, description="委托价格（大于0，不填则为市价委托）")
 

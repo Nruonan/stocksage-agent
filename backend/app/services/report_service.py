@@ -101,14 +101,13 @@ def _fetch_quote(code: str) -> dict:
 
 def _fetch_kline(code: str, days: int = 60) -> dict:
     """K线数据：直接取 akshare 日线（60 根），报告内嵌 ECharts 用。"""
-    from app.services import akshare_service, market_service
+    from app.services import akshare_service
 
     end = date.today()
     # 日历日冗余 2 倍保证覆盖
     start = end.fromordinal(end.toordinal() - max(1, days) * 2)
-    mc = market_service.parse_market_code(code)
     rows = akshare_service.stock_hist(
-        mc.symbol, start.strftime("%Y%m%d"), end.strftime("%Y%m%d"), "qfq"
+        code, start.strftime("%Y%m%d"), end.strftime("%Y%m%d"), "qfq"
     )
     return {"rows": rows[-max(1, days):], "days": len(rows[-max(1, days):])}
 

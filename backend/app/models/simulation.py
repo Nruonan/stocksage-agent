@@ -41,12 +41,11 @@ class SimulationPosition(Base):
     """持仓：同一用户同一代码唯一。"""
 
     __tablename__ = "simulation_positions"
-    __table_args__ = (UniqueConstraint("user_id", "market", "code", name="uq_simulation_position_user_market_code"),)
+    __table_args__ = (UniqueConstraint("user_id", "code", name="uq_simulation_position_user_code"),)
 
     id = Column(Integer, primary_key=True, autoincrement=True, comment="持仓ID")
     user_id = Column(String(64), nullable=False, default="default", index=True, comment="用户标识")
     code = Column(String(16), nullable=False, index=True, comment="股票代码")
-    market = Column(String(8), nullable=False, default="cn", comment="市场: cn/hk/us")
     name = Column(String(64), nullable=False, default="", comment="股票名称")
     quantity = Column(Integer, nullable=False, default=0, comment="持仓数量")
     available = Column(Integer, nullable=False, default=0, comment="可卖数量")
@@ -65,7 +64,6 @@ class SimulationOrder(Base):
     order_id = Column(String(32), nullable=False, unique=True, index=True, comment="委托编号")
     user_id = Column(String(64), nullable=False, default="default", index=True, comment="用户标识")
     code = Column(String(16), nullable=False, index=True, comment="股票代码")
-    market = Column(String(8), nullable=False, default="cn", comment="市场: cn/hk/us")
     name = Column(String(64), nullable=False, default="", comment="股票名称")
     side = Column(String(8), nullable=False, comment="buy 买入 / sell 卖出")
     price = Column(Float, nullable=False, default=0.0, comment="委托价格")
@@ -94,7 +92,6 @@ class SimulationTrade(Base):
     )
     user_id = Column(String(64), nullable=False, default="default", index=True, comment="用户标识")
     code = Column(String(16), nullable=False, comment="股票代码")
-    market = Column(String(8), nullable=False, default="cn", comment="市场: cn/hk/us")
     side = Column(String(8), nullable=False, comment="buy / sell")
     price = Column(Float, nullable=False, comment="成交价")
     quantity = Column(Integer, nullable=False, comment="成交数量")

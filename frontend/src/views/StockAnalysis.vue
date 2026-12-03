@@ -4,18 +4,12 @@
     <div v-if="!stockCode" class="search-section">
       <h2>股票分析</h2>
       <el-text type="info" style="display:block; margin-bottom:20px;">
-        支持 A股（600519 / 贵州茅台）、港股（00700）、美股（AAPL）；A股支持名称搜索，确认标的后再进入分析
+        支持 A 股代码（600519）或名称（贵州茅台）；确认标的后再进入分析
       </el-text>
       <div class="search-row">
-        <el-select v-model="marketChoice" class="market-select" size="large">
-          <el-option label="自动识别" value="auto" />
-          <el-option label="A股" value="cn" />
-          <el-option label="港股" value="hk" />
-          <el-option label="美股" value="us" />
-        </el-select>
         <el-input
           v-model="searchInput"
-          placeholder="代码或名称：600519 / 贵州茅台 / 00700 / AAPL"
+          placeholder="代码或名称：600519 / 贵州茅台"
           class="search-input"
           size="large"
           clearable
@@ -27,15 +21,14 @@
         </el-input>
       </div>
 
-      <!-- 名称搜索联想：A股支持名称，港股/美股只支持代码 -->
+      <!-- 名称搜索联想 -->
       <div v-if="searchResults.length" class="search-results">
         <div
           v-for="item in searchResults"
-          :key="item.storage_code"
+          :key="item.code"
           class="search-result"
           @click="pickSearchResult(item)"
         >
-          <el-tag size="small" type="info">{{ marketLabelOf(item.market) }}</el-tag>
           <span class="result-code">{{ item.code }}</span>
           <span class="result-name">{{ item.name || '—' }}</span>
         </div>
@@ -45,7 +38,6 @@
       <div v-if="pendingStock" class="confirm-card">
         <div class="confirm-text">
           即将分析
-          <el-tag size="small" type="info" class="confirm-market">{{ pendingStock.marketLabel }}</el-tag>
           <strong class="confirm-code">{{ pendingStock.displayCode }}</strong>
           <span v-if="pendingStock.name" class="confirm-name">{{ pendingStock.name }}</span>
         </div>
@@ -524,16 +516,12 @@ const hotStocks = [
   { name: '宁德时代', code: '300750' },
   { name: '招商银行', code: '600036' },
   { name: '中国平安', code: '601318' },
-  { name: '腾讯控股', code: 'hk00700' },
-  { name: '苹果', code: 'usAAPL' },
 ]
 
 // =========================================================================
 // 响应式状态
 // =========================================================================
 const searchInput = ref('')
-/** 搜索市场：auto 自动识别 / cn / hk / us */
-const marketChoice = ref('auto')
 /** 待确认标的：确认后才跳转分析页 */
 const pendingStock = ref(null)
 /** 名称搜索联想列表 */
@@ -1873,53 +1861,20 @@ function goToStock(code) {
   router.replace(`/analysis/${code}`)
 }
 
-const MARKET_LABELS = { cn: 'A股', hk: '港股', us: '美股' }
-
-function marketLabelOf(market) {
-  return MARKET_LABELS[market] || market
-}
-
-
 /**
- * 把用户输入解析成内部代码（cn 裸码 / hk+数字 / us+ticker）。
- * marketChoice 显式指定市场时按其规则拼接，否则自动识别。
+ * 把用户输入解析成 A 股代码；只接受 6 位数字，其余交给服务端按名称搜索。
  */
-function resolveStockInput(input, market) {
+function resolveStockInput(input) {
   const s = String(input || '').trim()
   if (!s) return null
-
-  if (market === 'hk') {
-    const digits = s.replace(/^hk/i, '').replace(/\D/g, '')
-    return digits ? { code: 'hk' + digits, market: 'hk' } : null
-  }
-  if (market === 'us') {
-    const ticker = s.replace(/^us/i, '').trim()
-    return ticker ? { code: 'us' + ticker.toUpperCase(), market: 'us' } : null
-  }
-  if (market === 'cn') {
-    const digits = s.replace(/\D/g, '')
-    return digits.length === 6 ? { code: digits, market: 'cn' } : null
-  }
-
-  // 自动识别：显式前缀优先，其次 6 位数字，最后按 ticker 当美股
-  if (/^\d{6}$/.test(s)) return { code: s, market: 'cn' }
-  let m = s.match(/^hk(\d{1,5})$/i)
-  if (m) return { code: 'hk' + m[1], market: 'hk' }
-  m = s.match(/^us([a-z0-9.\-]+)$/i)
-  if (m) return { code: 'us' + m[1].toUpperCase(), market: 'us' }
-  if (/^[a-z][a-z0-9.\-]*$/i.test(s)) return { code: 'us' + s.toUpperCase(), market: 'us' }
-  m = s.match(/^(\d{1,5})$/)
-  if (m) return { code: 'hk' + m[1].padStart(5, '0'), market: 'hk' }
-  return null
+  return /^\d{6}$/.test(s) ? { code: s } : null
 }
 
 /** 把解析结果放入「待确认」状态 */
-function setPending(code, market, name) {
+function setPending(code, name) {
   pendingStock.value = {
     code,
-    market,
-    marketLabel: MARKET_LABELS[market] || market,
-    displayCode: code.replace(/^(hk|us)/i, ''),
+    displayCode: code,
     name: name || hotStocks.find((s) => s.code === code)?.name || '',
   }
 }
@@ -1932,22 +1887,22 @@ async function handleSearch() {
     return
   }
 
-  const resolved = resolveStockInput(raw, marketChoice.value)
+  const resolved = resolveStockInput(raw)
   if (resolved) {
     searchResults.value = []
-    setPending(resolved.code, resolved.market)
+    setPending(resolved.code)
     return
   }
 
   searchLoading.value = true
   try {
     const res = await api.get('/market/search', {
-      params: { q: raw, market: marketChoice.value },
+      params: { q: raw },
     })
     const data = unwrapData(res) || {}
     searchResults.value = data.items || []
     if (!searchResults.value.length) {
-      ElMessage.warning(`未找到「${raw}」，可先直接输入代码；港股/美股名称搜索依赖索引预热`)
+      ElMessage.warning(`未找到「${raw}」，可直接输入 6 位 A 股代码`)
     } else if (searchResults.value.length === 1) {
       pickSearchResult(searchResults.value[0])
     }
@@ -1961,7 +1916,7 @@ async function handleSearch() {
 function pickSearchResult(item) {
   searchResults.value = []
   searchInput.value = item.code
-  setPending(item.storage_code, item.market, item.name)
+  setPending(item.code, item.name)
 }
 
 function cancelSearch() {
@@ -2161,10 +2116,6 @@ onActivated(loadFromRoute)
   gap: 10px;
   max-width: 640px;
   margin: 0 auto 20px;
-}
-.market-select {
-  width: 130px;
-  flex: none;
 }
 .search-input {
   flex: 1;

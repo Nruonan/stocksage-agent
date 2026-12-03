@@ -21,9 +21,6 @@ from app.models.session_insight import SessionInsight, _loads_list
 
 
 _STOCK_RE = re.compile(r"(?<!\d)(?:[036]\d{5})(?!\d)")
-# 多市场标的在库内以 storage_code 形式出现（见 services/market_code.py：hk00700 / usAAPL），
-# 只认这种带市场前缀的规范写法。不猜裸字母 ticker —— 会和 ROE / PE / AI 等主题词直接冲突。
-_PREFIXED_CODE_RE = re.compile(r"(?<![A-Za-z0-9])(?:hk\d{1,5}|us[A-Z][A-Z0-9.\-]{0,9})(?![A-Za-z0-9])")
 _QUESTION_RE = re.compile(r"([^。！？!?]*[？?])")
 _THEME_KEYWORDS = (
     "分红",
@@ -65,7 +62,6 @@ def _extract_stock_codes(texts: list[str]) -> list[str]:
     for text in texts:
         raw = text or ""
         counter.update(_STOCK_RE.findall(raw))
-        counter.update(_PREFIXED_CODE_RE.findall(raw))
     return [code for code, _ in counter.most_common(12)]
 
 

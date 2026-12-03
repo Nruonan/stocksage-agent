@@ -127,15 +127,14 @@
             搜索
           </el-button>
         </template>
-        <!-- 名称/代码联想列表（A股名称、港股/美股代码），与个股页搜索逻辑一致 -->
+        <!-- 名称/代码联想列表，与个股页搜索逻辑一致 -->
         <div v-if="stockSearchResults.length" class="stock-search-results">
           <div
             v-for="item in stockSearchResults"
-            :key="item.storage_code"
+            :key="item.code"
             class="stock-search-result"
             @click="pickStockCandidate(item)"
           >
-            <el-tag size="small" type="info">{{ stockMarketLabel(item.market) }}</el-tag>
             <span class="stock-result-code">{{ item.code }}</span>
             <span class="stock-result-name">{{ item.name || '—' }}</span>
           </div>
@@ -314,37 +313,11 @@ const stockSearchInput = ref('')
 const stockSearchLoading = ref(false)
 const stockSearchResults = ref([])
 
-const STOCK_MARKET_LABELS = { cn: 'A股', hk: '港股', us: '美股' }
-
-function stockMarketLabel(market) {
-  return STOCK_MARKET_LABELS[market] || market
-}
-
-/** 与个股页一致的输入解析：显式前缀 / 6 位数字 / 裸 ticker → 内部 storage code */
-function resolveStockInput(input, market) {
+/** 与个股页一致的输入解析：仅接受 6 位 A 股代码 */
+function resolveStockInput(input) {
   const s = String(input || '').trim()
   if (!s) return null
-  if (market === 'hk') {
-    const digits = s.replace(/^hk/i, '').replace(/\D/g, '')
-    return digits ? { code: 'hk' + digits, market: 'hk' } : null
-  }
-  if (market === 'us') {
-    const ticker = s.replace(/^us/i, '').trim()
-    return ticker ? { code: 'us' + ticker.toUpperCase(), market: 'us' } : null
-  }
-  if (market === 'cn') {
-    const digits = s.replace(/\D/g, '')
-    return digits.length === 6 ? { code: digits, market: 'cn' } : null
-  }
-  if (/^\d{6}$/.test(s)) return { code: s, market: 'cn' }
-  let m = s.match(/^hk(\d{1,5})$/i)
-  if (m) return { code: 'hk' + m[1], market: 'hk' }
-  m = s.match(/^us([a-z0-9.\-]+)$/i)
-  if (m) return { code: 'us' + m[1].toUpperCase(), market: 'us' }
-  if (/^[a-z][a-z0-9.\-]*$/i.test(s)) return { code: 'us' + s.toUpperCase(), market: 'us' }
-  m = s.match(/^(\d{1,5})$/)
-  if (m) return { code: 'hk' + m[1].padStart(5, '0'), market: 'hk' }
-  return null
+  return /^\d{6}$/.test(s) ? { code: s } : null
 }
 
 function unwrapData(res) {
@@ -356,21 +329,21 @@ async function searchStockCandidates() {
   const raw = String(stockSearchInput.value || '').trim()
   if (!raw || stockSearchLoading.value) return
 
-  const resolved = resolveStockInput(raw, 'auto')
+  const resolved = resolveStockInput(raw)
   if (resolved) {
     stockSearchResults.value = []
     stockSearchInput.value = ''
-    emitStockContext(resolved.code, resolved.market, '')
+    emitStockContext(resolved.code, '')
     return
   }
 
   stockSearchLoading.value = true
   try {
-    const res = await api.get('/market/search', { params: { q: raw, market: 'auto', limit: 8 } })
+    const res = await api.get('/market/search', { params: { q: raw, limit: 8 } })
     const data = unwrapData(res) || {}
     stockSearchResults.value = data.items || []
     if (!stockSearchResults.value.length) {
-      ElMessage.warning(`未找到「${raw}」，可尝试直接输入代码（如 600519 / 00700 / AAPL）`)
+      ElMessage.warning(`未找到「${raw}」，可直接输入 6 位 A 股代码（如 600519）`)
     } else if (stockSearchResults.value.length === 1) {
       pickStockCandidate(stockSearchResults.value[0])
     }
@@ -385,13 +358,12 @@ async function searchStockCandidates() {
 function pickStockCandidate(item) {
   stockSearchResults.value = []
   stockSearchInput.value = ''
-  emitStockContext(item.storage_code, item.market, item.name || '')
+  emitStockContext(item.code, item.name || '')
 }
 
 /** 选中后上报给页面，由页面更新 route query 与标题 */
-function emitStockContext(code, market, name) {
-  const label = String(name || STOCK_MARKET_LABELS[market] || '').trim()
-  emit('stock-context-change', { code: String(code || ''), name: label })
+function emitStockContext(code, name) {
+  emit('stock-context-change', { code: String(code || ''), name: String(name || '').trim() })
 }
 
 /** 清除标的上下文，回到纯通用聊天 */
