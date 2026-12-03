@@ -73,3 +73,12 @@ def test_code_wins_over_concept_terms():
 def test_recommend_beats_judgement_terms():
     result = route_message("推荐几只值得买的半导体股票")
     assert result.kind == "recommend"
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["600519 值得买吗", "宁德时代值得投资吗", "600519 能买吗", "分析一下 600519"],
+)
+def test_recommend_terms_do_not_swallow_stock_questions(message):
+    """带明确标的的"值得买吗"必须走个股分析，不能进选股引擎退化成全市场 top-N。"""
+    assert route_message(message).kind == "analysis"

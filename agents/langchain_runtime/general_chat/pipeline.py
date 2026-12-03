@@ -9,6 +9,7 @@ from typing import Iterator
 
 from agents.langchain_runtime.advisor import run_advisor
 from agents.langchain_runtime.context import compact_history
+from agents.langchain_runtime.core.events import error_event
 from agents.langchain_runtime.core.slots import slot_label
 from agents.langchain_runtime.disclaimer import DISCLAIMER_TEXT, disclaimer_delta, has_disclaimer
 from agents.langchain_runtime.event_adapter import final_text_from_result
@@ -21,7 +22,13 @@ from agents.langchain_runtime.tools.recommend import recommend_query
 from agents.langchain_runtime.tools.structured_stock_data import structured_market_data_query
 from agents.langchain_runtime.tools.tavily_search import tavily_search_query
 
-from .entities import StockEntity, detect_known_stock_mentions, extract_stock_codes
+from .entities import (
+    StockEntity,
+    detect_known_stock_mentions,
+    extract_stock_codes,
+    find_stock_code_in_history,
+    split_stock_prefix,
+)
 from .entity_resolution import lookup_stock_candidates, resolve_stock_candidates
 from .evidence import (
     EvidenceItem,
@@ -30,6 +37,7 @@ from .evidence import (
     format_data_gaps_for_chat,
     format_evidence_context,
     format_web_sources_for_chat,
+    looks_like_tool_failure,
 )
 from .executor import execute_tool_plan
 from .manual import load_manual
@@ -64,17 +72,29 @@ def general_chat_stream(
     """Run the semantic general chat pipeline and emit existing NDJSON-compatible events."""
     history = history or []
     selected_tools = selected_tools or []
-    effective_message = _resolve_clarification_selection(user_message, history)
+    # 前缀标的只作上下文，先剥离再解析：否则"比亚迪呢"会带着页面标的的代码进入解析，
+    # 用旧标的的数据回答新标的
+    message_body, page_entity = split_stock_prefix(user_message)
+    effective_message = _resolve_clarification_selection(message_body, history)
     effective_message, inherited_label = _apply_session_reference(
-        effective_message, session_entity or _entity_from_history(history)
+        effective_message, session_entity or page_entity or _entity_from_history(history)
     )
     yield {"type": "status", "stage": "planning", "content": "正在判断是否需要工具...\n"}
 
     route = route_message(effective_message)
     yield _trace_route(route)
     if route.kind == "recommend" and route.confidence >= ROUTE_MIN_CONFIDENCE:
-        yield from _stream_recommendation(effective_message, history)
-        return
+        # 双重护栏：带明确标的（或来自个股页）的问句必须走个股分析，不能进选股引擎
+        if _has_explicit_target(effective_message) or page_entity is not None:
+            yield _trace_event(
+                "route",
+                "路由修正",
+                ["命中推荐词但已指定标的，改走个股分析"],
+                {"kind": "analysis", "reason": "recommend_with_target", "confidence": route.confidence},
+            )
+        else:
+            yield from _stream_recommendation(effective_message, history)
+            return
     if route.needs_tools is False and route.confidence >= ROUTE_MIN_CONFIDENCE:
         yield from _stream_direct_answer(effective_message, history)
         return
@@ -86,6 +106,10 @@ def general_chat_stream(
         if decision.target_type == "single_stock"
         else _empty_resolution()
     )
+    if decision.target_type == "single_stock" and not resolution.entities and page_entity is not None:
+        # 本句没提新标的时，页面标的作为上下文兜底（不覆盖用户新提的标的）
+        resolution = resolution.model_copy(update={"entities": [page_entity]})
+        inherited_label = inherited_label or f"{page_entity.name}({page_entity.code})"
     yield _trace_entity_resolution(resolution, inherited_label=inherited_label)
     if resolution.needs_clarification:
         yield {"type": "status", "stage": "clarification_needed", "content": "需要确认股票标的。\n"}
@@ -119,7 +143,7 @@ def general_chat_stream(
         sink,
     )
     if sink.get("error") is not None:
-        yield {"type": "error", "content": f"工具执行失败: {sink['error']}"}
+        yield error_event("tool_failed", f"工具执行失败: {sink['error']}", stage="tool_execution")
         return
     tool_results = sink.get("results") or []
     yield _trace_tool_results(tool_results)
@@ -132,7 +156,9 @@ def general_chat_stream(
         supplemental_evidence = build_evidence(supplemental_results, [])
         evidence.extend(supplemental_evidence)
         if _has_successful_supplemental_web_evidence(supplemental_evidence):
-            unresolved_gaps = []
+            # 网页补查只能消解联网类缺口：代码缺失、财务缺失等仍要如实披露
+            web_gaps = _web_gap_texts(evidence)
+            unresolved_gaps = [gap for gap in unresolved_gaps if gap not in web_gaps]
         else:
             unresolved_gaps = _dedupe([*unresolved_gaps, *_collect_gaps(supplemental_evidence)])
 
@@ -257,13 +283,12 @@ def _stream_direct_answer(message: str, history: list) -> Iterator[dict]:
 
 def _entity_from_history(history: list) -> StockEntity | None:
     """会话记录未落标的时，从历史用户消息回退推断最近提到的代码。"""
-    for item in reversed(history or []):
-        if not isinstance(item, dict) or item.get("role") != "user":
-            continue
-        codes = extract_stock_codes(str(item.get("content") or ""))
-        if codes:
-            return StockEntity(code=codes[0], confidence=0.7, source="history_inherit")
-    return None
+    code = find_stock_code_in_history(history)
+    return StockEntity(code=code, confidence=0.7, source="history_inherit") if code else None
+
+
+def _has_explicit_target(message: str) -> bool:
+    return bool(extract_stock_codes(message) or detect_known_stock_mentions(message))
 
 
 def _trace_event(stage: str, title: str, items: list[str], payload: dict) -> dict:
@@ -448,7 +473,7 @@ def _trace_tool_results(tool_results: list[ToolExecutionResult]) -> dict:
 
 
 def _looks_like_tool_gap(text: str) -> bool:
-    return any(keyword in (text or "") for keyword in ["错误", "异常", "未配置", "未返回", "查询失败", "未找到", "失败"])
+    return looks_like_tool_failure(text)
 
 
 def _trace_gap_search(gaps: list[str]) -> dict:
@@ -491,6 +516,11 @@ def _collect_gaps(evidence: list[EvidenceItem]) -> list[str]:
             if gap not in gaps:
                 gaps.append(gap)
     return gaps
+
+
+def _web_gap_texts(evidence: list[EvidenceItem]) -> set[str]:
+    """归因到联网槽位的缺口文本；只有这些能被网页补查消解。"""
+    return {gap for item in evidence if item.slot == "web" for gap in item.gaps}
 
 
 def _has_successful_supplemental_web_evidence(evidence: list[EvidenceItem]) -> bool:

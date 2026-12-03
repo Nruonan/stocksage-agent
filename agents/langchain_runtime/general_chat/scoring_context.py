@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
-from agents.langchain_runtime.deep_research.scoring import compute_score_card, format_score_card
+from agents.langchain_runtime.deep_research.scoring import (
+    MIN_TIER_COVERAGE,
+    compute_score_card,
+    format_score_card,
+)
 from agents.langchain_runtime.deep_research.valuation import compute_price_targets, format_price_targets
 
 _STRUCTURED_TOOLS = ("structured_market_data", "structured_stock_data")
@@ -22,12 +26,20 @@ def build_scoring_context(results) -> str:
     if not quote and not metrics:
         return ""
 
-    parts = ["## 确定性结论块（由后端算分生成，不得与其结论冲突）"]
     financial = {"metrics": metrics} if metrics else None
     try:
-        parts.append(format_score_card(compute_score_card(financial=financial, quote=quote)))
+        card = compute_score_card(financial=financial, quote=quote)
     except Exception as exc:
-        parts.append(f"评分卡不可用: {exc}")
+        return f"## 确定性结论块（由后端算分生成，不得与其结论冲突）\n\n评分卡不可用: {exc}"
+
+    # 覆盖率不足时只有单一维度在起作用，没有资格约束 LLM 结论，降级为参考信息
+    coverage = card.get("coverage_pct") or 0
+    if coverage < MIN_TIER_COVERAGE:
+        header = f"## 参考评分（数据覆盖仅 {coverage}%，仅供参照，不得据此推翻其它证据结论）"
+    else:
+        header = "## 确定性结论块（由后端算分生成，不得与其结论冲突）"
+
+    parts = [header, format_score_card(card)]
     try:
         parts.append(format_price_targets(compute_price_targets(quote=quote, klines=[], financial=financial)))
     except Exception as exc:

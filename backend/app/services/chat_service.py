@@ -18,25 +18,53 @@ from app.services import session_insight_service
 
 logger = logging.getLogger(__name__)
 
-# 会话级互斥：同一会话同时只允许一轮生成，避免并发交错落库/上下文互相污染
-_SESSION_LOCKS: dict[int, threading.Lock] = {}
+# 会话级互斥：同一会话同时只允许一轮生成，避免并发交错落库/上下文互相污染。
+# 条目带引用计数：只回收 refs==0 且未被占用的锁，防止"已取出但尚未 acquire"
+# 的锁被清理分支弹出，导致同一会话拿到两把不同的锁并行两轮。
+_SESSION_LOCKS: dict[int, "_SessionLockEntry"] = {}
 _SESSION_LOCKS_GUARD = threading.Lock()
 _SESSION_LOCKS_MAX = 256
 
 
+class _SessionLockEntry:
+    __slots__ = ("lock", "refs")
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.refs = 0
+
+
 def _acquire_session_lock(session_id: int) -> threading.Lock | None:
-    """非阻塞占用会话锁；已被占用返回 None。"""
+    """非阻塞占用会话锁；已被占用返回 None。acquire 与锁表维护在同一把 guard 内。"""
     with _SESSION_LOCKS_GUARD:
+        entry = _SESSION_LOCKS.get(session_id)
+        if entry is None:
+            entry = _SESSION_LOCKS[session_id] = _SessionLockEntry()
+        if not entry.lock.acquire(blocking=False):
+            return None
+        entry.refs += 1
         if len(_SESSION_LOCKS) > _SESSION_LOCKS_MAX:
-            for stale_id, lock in list(_SESSION_LOCKS.items()):
-                if not lock.locked():
-                    _SESSION_LOCKS.pop(stale_id, None)
-        lock = _SESSION_LOCKS.setdefault(session_id, threading.Lock())
-    return lock if lock.acquire(blocking=False) else None
+            _prune_session_locks()
+    return entry.lock
 
 
 def _release_session_lock(lock: threading.Lock) -> None:
-    lock.release()
+    with _SESSION_LOCKS_GUARD:
+        for session_id, entry in list(_SESSION_LOCKS.items()):
+            if entry.lock is not lock:
+                continue
+            entry.refs -= 1
+            if entry.refs <= 0:
+                _SESSION_LOCKS.pop(session_id, None)
+            break
+        lock.release()
+
+
+def _prune_session_locks() -> None:
+    """回收空闲锁；调用方必须持有 _SESSION_LOCKS_GUARD。"""
+    for session_id, entry in list(_SESSION_LOCKS.items()):
+        if entry.refs <= 0 and not entry.lock.locked():
+            _SESSION_LOCKS.pop(session_id, None)
 
 
 def iter_chat_stream_events(
@@ -92,6 +120,7 @@ def iter_chat_stream_events(
         if session_lock is None:
             yield {
                 "type": "error",
+                "code": "session_busy",
                 "content": "当前会话正在生成回答，请稍候再试",
                 "message": "当前会话正在生成回答，请稍候再试",
             }
@@ -247,6 +276,7 @@ def iter_deep_research_stream_events(
         if session_lock is None:
             yield {
                 "type": "error",
+                "code": "session_busy",
                 "content": "当前会话正在生成回答，请稍候再试",
                 "message": "当前会话正在生成回答，请稍候再试",
             }

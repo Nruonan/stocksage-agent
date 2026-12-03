@@ -66,7 +66,7 @@ def analyze_sentiment_stream(stock_code: str, stock_name: str = "") -> Iterator[
         if not failed:
             yield {"type": "done"}
     except Exception as exc:
-        yield {"type": "error", "content": f"舆情分析出错: {exc}"}
+        yield {"type": "error", "code": "agent_error", "content": f"舆情分析出错: {exc}", "message": f"舆情分析出错: {exc}"}
 
 
 def _cap(text: str, max_chars: Optional[int]) -> str:

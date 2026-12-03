@@ -64,17 +64,21 @@ def route_message(message: str) -> RouteResult:
     codes = extract_stock_codes(text)
     has_named_stock = bool(detect_known_stock_mentions(text))
 
-    if _contains(lowered, _RECOMMEND_TERMS):
-        return RouteResult("recommend", True, 0.8, "命中推荐意图")
+    # 推荐意图必须叠加「无明确标的」：否则"600519 值得买吗"会被送进选股引擎，
+    # 退化成全市场 top-N（条件抽取抽不到行业/PE/ROE）
+    if _contains(lowered, _RECOMMEND_TERMS) and not codes and not has_named_stock:
+        return RouteResult("recommend", True, 0.8, "命中推荐意图且无明确标的")
 
     if not codes and _contains(lowered, _CONCEPT_TERMS):
         return RouteResult("concept", False, 0.75, "解释型问法且无具体代码")
 
-    if codes or _contains(lowered, _QUOTE_FIELD_TERMS) or _contains(lowered, _FINANCIAL_FIELD_TERMS):
-        return RouteResult("fact", True, 0.85, "命中代码或行情/财务字段词")
-
+    # 判断型问法且已明确标的：必须先于"命中代码→fact"，否则"600519 值得买吗"
+    # 会被当成单纯取数，丢掉判断诉求
     if _contains(lowered, _JUDGEMENT_TERMS) and (has_named_stock or codes):
         return RouteResult("analysis", True, 0.8, "判断型问法且已明确标的")
+
+    if codes or _contains(lowered, _QUOTE_FIELD_TERMS) or _contains(lowered, _FINANCIAL_FIELD_TERMS):
+        return RouteResult("fact", True, 0.85, "命中代码或行情/财务字段词")
 
     if _is_short_chat(text, lowered):
         return RouteResult("chat", False, 0.7, "短句问候且无金融信号")

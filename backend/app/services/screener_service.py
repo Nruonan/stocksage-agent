@@ -256,8 +256,13 @@ def _paginate(
     rows = _normalize_rows(payload.get("stocks") or [])
     columns = _columns_for(rows)
     sortable_keys = {col["key"] for col in columns if col["sortable"]}
-    sort_key = sort_by if sort_by in sortable_keys else "涨跌幅"
-    if sort_key in sortable_keys:
+    # 调用方显式指定排序键但该列不存在时返回 sort_by=None，由调用方披露降级；
+    # 未指定排序时沿用历史默认（涨跌幅降序），不影响选股页现有交互。
+    if sort_by is None:
+        sort_key = "涨跌幅" if "涨跌幅" in sortable_keys else None
+    else:
+        sort_key = sort_by if sort_by in sortable_keys else None
+    if sort_key:
         rows = _sort_rows(rows, sort_key, sort_order)
 
     total = len(rows)
@@ -273,8 +278,8 @@ def _paginate(
             "total_count": total,
             "page": page,
             "page_size": page_size,
-            "sort_by": sort_key if sort_key in sortable_keys else None,
-            "sort_order": sort_order if sort_key in sortable_keys else None,
+            "sort_by": sort_key,
+            "sort_order": sort_order if sort_key else None,
         }
     )
     return result

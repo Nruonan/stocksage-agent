@@ -257,8 +257,39 @@ def _first_line(text: str) -> str:
     return ""
 
 
+# 工具失败在输出里有固定前缀（各工具 return 语句的起始文案）。只认行首前缀、
+# 不扫全文：资讯正文里的"重整失败""未找到相关公告"不是数据缺口。
+# 新增工具时按其失败文案首行补一条，不要在正文里做关键词匹配。
+_FAILURE_PREFIXES = (
+    "错误：",
+    "错误:",
+    "未获取",
+    "未配置",
+    "未返回",
+    # 只认工具自身的空结果文案；"未找到相关公告摘要"这类资讯正文不能被当成缺口
+    "未找到与",
+    "查询失败",
+    "查询出错",
+    "巴菲特评估异常",
+    "金融数据查询异常",
+    "资讯搜索异常",
+    "Tavily 联网搜索异常",
+    "结构化行情数据查询异常",
+    "(表格格式异常)",
+)
+
+
+def looks_like_tool_failure(text: str) -> bool:
+    """按行首失败前缀判定工具输出是否代表缺口。"""
+    for line in (text or "").splitlines():
+        head = line.strip()
+        if head and head.startswith(_FAILURE_PREFIXES):
+            return True
+    return False
+
+
 def _looks_like_gap(text: str) -> bool:
-    return any(keyword in (text or "") for keyword in ["错误", "异常", "未配置", "未返回", "查询失败", "未找到"])
+    return looks_like_tool_failure(text)
 
 
 def _raw_excerpt_limit(result: ToolExecutionResult) -> int:

@@ -17,6 +17,36 @@ _TRACE_TITLES = {
     "tool_call_fallback": "工具降级",
 }
 
+# 前端按 code 分级：可恢复类只提示不中断，硬失败才终止本轮
+SOFT_ERROR_CODES = frozenset(
+    {"tool_failed", "gap_incomplete", "budget_exhausted", "deep_degraded"}
+)
+HARD_ERROR_CODE = "agent_error"
+
+
+def error_event(
+    code: str,
+    message: str,
+    *,
+    stage: str = "",
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """统一 error 载荷。
+
+    前端判定依赖 code 与 message：缺任一字段会被当成硬失败并丢弃真实原因。
+    业务文件一律走本工厂，不要手写 error 字典。
+    """
+    if not code:
+        raise ValueError("error code is required")
+    if not message:
+        raise ValueError("error message is required")
+    event: dict[str, Any] = {"type": "error", "code": code, "message": message, "content": message}
+    if stage:
+        event["stage"] = stage
+    if payload:
+        event["payload"] = payload
+    return event
+
 
 def runtime_event(
     name: str,
@@ -70,7 +100,12 @@ def to_ndjson_event(event: dict[str, Any]) -> dict[str, Any]:
             "payload": payload,
         }
     if name == "runtime.stage.failed":
-        return {"type": "error", "stage": stage, "content": content, "payload": payload}
+        return error_event(
+            payload.get("code") or HARD_ERROR_CODE,
+            content or payload.get("message") or "运行时阶段失败",
+            stage=stage,
+            payload=payload,
+        )
 
     return {"type": "status", "stage": stage, "content": content}
 

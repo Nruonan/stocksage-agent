@@ -8,7 +8,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from .entities import StockEntity, extract_stock_codes
+from .entities import StockEntity, detect_known_stock_mentions, extract_stock_codes
 from .stock_resolver import CandidateStock, candidate_for_code, lookup_stock_candidates
 
 
@@ -32,10 +32,32 @@ def resolve_stock_candidates(
     """Resolve stock mentions into one unambiguous stock entity or ask for clarification."""
     candidate_lookup = candidate_lookup or lookup_stock_candidates
     codes = _dedupe([*getattr(decision, "stock_codes", []), *extract_stock_codes(message)])
-    mentions = _dedupe([*getattr(decision, "stock_mentions", []), *extract_probable_stock_mentions(message)])
+    mentions = _dedupe(
+        [
+            *getattr(decision, "stock_mentions", []),
+            *extract_probable_stock_mentions(message),
+            # 已知股票名是确定性信号，不能只依赖规划器的语义抽取（"比亚迪呢"这类短追问）
+            *detect_known_stock_mentions(message),
+        ]
+    )
 
     if codes:
-        return StockResolutionResult(entities=_entities_for_codes(codes, message), candidates=[])
+        entities = _entities_for_codes(codes, message)
+        # 代码与名称并存时不能直接丢弃名称：`[股票: 贵州茅台(600519)] 比亚迪呢`
+        # 会变成"用茅台的财务数据回答比亚迪"
+        extra_entities, extra_gaps, ambiguous = _resolve_mentions(
+            mentions, candidate_lookup, {entity.code for entity in entities}
+        )
+        entities.extend(extra_entities)
+        if ambiguous:
+            return StockResolutionResult(
+                entities=entities,
+                candidates=ambiguous,
+                needs_clarification=True,
+                clarification=_build_clarification(mentions, ambiguous),
+                gaps=extra_gaps,
+            )
+        return StockResolutionResult(entities=entities, candidates=[], gaps=extra_gaps)
 
     if not mentions:
         return StockResolutionResult()
@@ -99,6 +121,39 @@ def extract_probable_stock_mentions(text: str) -> list[str]:
             if name:
                 mentions.append(name)
     return _dedupe(mentions)
+
+
+def _resolve_mentions(
+    mentions: list[str],
+    candidate_lookup: CandidateLookup,
+    known_codes: set[str],
+) -> tuple[list[StockEntity], list[str], list[CandidateStock]]:
+    """解析名称，返回 (新增实体, 缺口, 需澄清候选)；已被代码覆盖的标的跳过。"""
+    entities: list[StockEntity] = []
+    gaps: list[str] = []
+    ambiguous: list[CandidateStock] = []
+    for mention in mentions:
+        candidates = _lookup_candidates_with_variants(mention, candidate_lookup)
+        if not candidates:
+            gaps.append(f"未能解析股票简称或名称: {mention}")
+            continue
+        candidates = [item for item in candidates if item.code not in known_codes]
+        if not candidates:
+            continue
+        if len(candidates) == 1 and candidates[0].confidence >= 0.8:
+            candidate = candidates[0]
+            known_codes.add(candidate.code)
+            entities.append(
+                StockEntity(
+                    code=candidate.code,
+                    name=candidate.name,
+                    confidence=candidate.confidence,
+                    source=candidate.source,
+                )
+            )
+            continue
+        ambiguous.extend(candidates)
+    return entities, gaps, ambiguous
 
 
 def _build_clarification(mentions: list[str], candidates: list[CandidateStock]) -> str:

@@ -680,17 +680,64 @@ def _fallback_agent_results_text(agent_results: dict, agents_to_call: list[str])
 
 
 def _extract_stock_info(message: str, history: list) -> dict:
-    info = {"code": "", "name": ""}
-    code_match = re.search(r"(?:^|[^\d])([603]\d{5})(?:$|[^\d])", message)
-    if code_match:
-        info["code"] = code_match.group(1)
-    name_patterns = [r"分析一下(\S+)", r"(贵州茅台|比亚迪|宁德时代|招商银行|中国平安|五粮液)"]
-    for pattern in name_patterns:
-        name_match = re.search(pattern, message)
-        if name_match:
-            info["name"] = name_match.group(1)
-            break
-    return info
+    """从当前消息抽标的，缺失时回填历史最近一次提到的代码。
+
+    与快通道共用 entities 的代码识别与历史回填，避免两条通道对
+    "它财务怎么样"这类追问给出不同行为。
+    """
+    from agents.langchain_runtime.general_chat.entities import (
+        detect_known_stock_mentions,
+        find_stock_code,
+        find_stock_code_in_history,
+        split_stock_prefix,
+    )
+
+    # 前缀是页面上下文而非用户输入：先剥离，用户本句提到的新标的优先
+    body, page_entity = split_stock_prefix(message)
+    code = find_stock_code(body)
+    name = ""
+    known = detect_known_stock_mentions(body)
+    if known:
+        name = known[0]
+        if not code:
+            candidate = _lookup_candidate(name)
+            code = candidate.code if candidate else ""
+    elif not code:
+        match = re.search(r"分析一下([\u4e00-\u9fa5A-Za-z0-9]{2,10})", body)
+        if match:
+            candidate = _lookup_candidate(match.group(1))
+            if candidate:
+                code, name = candidate.code, candidate.name
+
+    # 本句没有新标的时才回填：页面标的优先，其次历史最近一条
+    if not code and not name and page_entity is not None:
+        code, name = page_entity.code, page_entity.name
+    if not code and not name:
+        code = find_stock_code_in_history(history)
+    if code and not name:
+        candidate = _lookup_candidate_by_code(code)
+        name = candidate.name if candidate else ""
+    return {"code": code, "name": name}
+
+
+def _lookup_candidate(mention: str):
+    """名称/简称 → 候选标的；解析器不可用或置信度不足返回 None。"""
+    try:
+        from agents.langchain_runtime.general_chat.stock_resolver import lookup_stock_candidates
+    except Exception:
+        return None
+    candidates = lookup_stock_candidates(mention)
+    if candidates and candidates[0].confidence >= 0.8:
+        return candidates[0]
+    return None
+
+
+def _lookup_candidate_by_code(code: str):
+    try:
+        from agents.langchain_runtime.general_chat.stock_resolver import candidate_for_code
+    except Exception:
+        return None
+    return candidate_for_code(code)
 
 
 def _agents_label(agents: list[str]) -> str:

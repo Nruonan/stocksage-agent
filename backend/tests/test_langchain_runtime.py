@@ -1191,7 +1191,8 @@ def test_general_chat_pipeline_searches_gaps_before_final_answer(monkeypatch):
     assert "https://example.com/wly-gap" in final_context
     assert "## 网页来源" in text
     assert "五粮液补充网页" in text
-    assert "## 未获取数据" not in text
+    # 网页补查只消解联网类缺口：行情接口缺口仍要如实披露，不能被一次成功检索抹掉
+    assert "结构化行情数据查询异常" in text
 
 
 def test_general_chat_pipeline_shows_unresolved_gaps_when_gap_search_fails(monkeypatch):

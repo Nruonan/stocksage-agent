@@ -242,7 +242,7 @@ import {
   Search,
   UserFilled,
 } from '@element-plus/icons-vue'
-import { createChatChannel } from '@/api/chatWs'
+import { createChatChannel, SOFT_ERROR_CODES } from '@/api/chatWs'
 import api from '@/api'
 import { scopedStorageKey } from '@/utils/auth'
 import HistoryDrawer from './HistoryDrawer.vue'
@@ -604,7 +604,10 @@ function handleChatEvent(event) {
       currentThinking.value = ''
       break
     case 'error':
-      streamingContent.value += '\n\n' + (event.content || event.message || '发生错误')
+      // 软失败（本轮仍会继续）把原因写进正文；硬失败统一由 catch 分支提示，避免重复
+      if (SOFT_ERROR_CODES.has(event.code)) {
+        streamingContent.value += '\n\n' + (event.content || event.message || '发生错误')
+      }
       break
   }
   scrollToBottom()

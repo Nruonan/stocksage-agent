@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import os
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as FutureTimeoutError
 from time import perf_counter
 from typing import Callable
@@ -32,8 +34,15 @@ CATEGORY_BY_TOOL = {
 }
 
 
-# 工具调用专用有界线程池，避免每次调用新建线程；LLM 类工具给更长超时
-_TOOL_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="gc-tool")
+logger = logging.getLogger(__name__)
+
+# 工具调用专用有界线程池，避免每次调用新建线程；LLM 类工具给更长超时。
+# 超时后线程无法被回收（cancel 对已开始的调用无效），池容量必须远大于并发上限，
+# 否则慢调用会把 worker 占满，后续所有步骤一起超时。
+_TOOL_EXECUTOR = ThreadPoolExecutor(max_workers=32, thread_name_prefix="gc-tool")
+# 同时在等的调用数上限；超时即释放，统计的是"被等待的调用"而非"仍在跑的线程"
+_TOOL_CONCURRENCY = threading.BoundedSemaphore(8)
+_TOOL_QUEUE_TIMEOUT = 30
 _LLM_TOOL_TIMEOUT = 200
 _DEFAULT_TOOL_TIMEOUT = 45
 # #54：if_ok 惰性段最多执行的步数，与 tool_plan.MAX_IF_OK_SLOTS 对齐
@@ -53,13 +62,37 @@ TOOL_FALLBACK_HINTS: dict[str, str] = {
 
 
 def _call_tool_with_timeout(func: ToolFunc, query: str, tool: str) -> str:
+    """提交工具调用并限时等待。
+
+    并发额度在超时时立即释放：已开始的调用拿不回来，但不必让它继续占住
+    "被等待"的名额，否则单点慢调用会拖垮整轮（缺陷：超时后共享池饥饿）。
+    """
     timeout = _LLM_TOOL_TIMEOUT if tool in {"advisor", "buffett", "sentiment_ai"} else _DEFAULT_TOOL_TIMEOUT
-    future = _TOOL_EXECUTOR.submit(func, query)
+    if not _TOOL_CONCURRENCY.acquire(timeout=_TOOL_QUEUE_TIMEOUT):
+        raise TimeoutError(f"工具 {tool} 排队超时：并发已满且等待超过 {_TOOL_QUEUE_TIMEOUT} 秒")
     try:
-        return future.result(timeout=timeout)
-    except FutureTimeoutError:
-        future.cancel()
-        raise TimeoutError(f"工具 {tool} 调用超时：超过 {timeout} 秒")
+        future = _TOOL_EXECUTOR.submit(func, query)
+        try:
+            return future.result(timeout=timeout)
+        except FutureTimeoutError:
+            future.cancel()  # 仅对尚未开始的任务有效，已开始的会自行跑完并丢弃结果
+            logger.warning(
+                "工具调用超时: tool=%s timeout=%ss queued=%s",
+                tool,
+                timeout,
+                _pool_depth(),
+            )
+            raise TimeoutError(f"工具 {tool} 调用超时：超过 {timeout} 秒")
+    finally:
+        _TOOL_CONCURRENCY.release()
+
+
+def _pool_depth() -> int:
+    """线程池排队数；取不到返回 -1（仅用于日志定位）。"""
+    try:
+        return _TOOL_EXECUTOR._work_queue.qsize()  # noqa: SLF001 — 标准库无公开接口
+    except Exception:
+        return -1
 
 def execute_tool_plan(
     plan: ToolPlanResult,

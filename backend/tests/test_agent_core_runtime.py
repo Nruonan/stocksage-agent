@@ -193,6 +193,8 @@ def test_runtime_stage_failed_maps_error_with_context():
 
     assert mapped == {
         "type": "error",
+        "code": "agent_error",
+        "message": "规划失败",
         "stage": "planning",
         "content": "规划失败",
         "payload": {"reason": "timeout"},

@@ -12,6 +12,10 @@ from langchain.tools import tool
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 
+# 表格列裁剪：多行明细按 8 列，单行快照保留全部（评分卡要读换手率/动态 PE/ROE）
+_MAX_TABLE_FIELDS = 8
+_MAX_SNAPSHOT_FIELDS = 24
+
 
 def structured_market_data_query(query: str) -> str:
     """Fetch structured market data for stocks, sectors, indexes and funds."""
@@ -312,9 +316,12 @@ def _format_table(table: Any, default_name: str) -> list[str]:
         lines.append("(无数据)")
         return lines
 
-    fields = [str(field) for field in fieldnames[:8]]
+    # 单行快照表（行情/财务）截断列等于丢字段：换手率、动态 PE、ROE 都在第 8 列之后，
+    # 评分卡据此算分。只有多行明细表才按 8 列裁剪以控制 token。
+    max_fields = _MAX_SNAPSHOT_FIELDS if len(rows) <= 2 else _MAX_TABLE_FIELDS
+    fields = [str(field) for field in fieldnames[:max_fields]]
     if not fields and isinstance(rows[0], dict):
-        fields = [str(field) for field in list(rows[0].keys())[:8]]
+        fields = [str(field) for field in list(rows[0].keys())[:max_fields]]
     if not fields:
         lines.extend(f"- {row}" for row in rows[:8])
         return lines

@@ -46,6 +46,8 @@ def llm_error_event(operation: str, settings: LLMSettings | None, exc: Exception
     detail = classify_llm_error(exc)
     event = {
         "type": "error",
+        # 软失败：调用方通常会紧跟一条降级正文，前端不应提前终结本轮
+        "code": "llm_failed",
         "category": detail["category"],
         "content": detail["message"],
         "message": detail["message"],

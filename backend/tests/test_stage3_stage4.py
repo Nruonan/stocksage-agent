@@ -23,6 +23,7 @@ from agents.langchain_runtime.core.evidence_grading import (
     is_fresh,
 )
 from agents.langchain_runtime.deep_research import (
+    RiskGateStreamer,
     build_risk_conditions,
     compute_price_targets,
     compute_score_card,
@@ -263,10 +264,13 @@ def test_risk_gate_blocks_buy_with_insufficient_evidence():
     assert risk["can_buy"] is False
     assert risk["conditions"]  # ≥3 条
     assert len(risk["conditions"]) >= 3
-    gated = enforce_risk_gate("该股基本面扎实，建议买入并长期持有。", risk)
+    streamer = RiskGateStreamer(risk)
+    gated = streamer.feed("该股基本面扎实，建议买入并长期持有。") + streamer.flush()
     assert "建议买入" not in gated
-    assert "保持观察" in gated
-    assert "不构成投资建议" in gated
+    assert "观察" in gated
+    final, notice = enforce_risk_gate(gated, risk)
+    assert "不构成投资建议" in final
+    assert notice and "风险门" in notice
 
 
 def test_risk_gate_allows_buy_with_full_evidence():
@@ -279,7 +283,7 @@ def test_risk_gate_allows_buy_with_full_evidence():
     )
     risk = build_risk_conditions(quote={"最新价": 100}, targets=targets, score_card=card, evidence_count=3)
     assert risk["can_buy"] is True
-    assert enforce_risk_gate("结论：可关注。", risk) == "结论：可关注。"
+    assert enforce_risk_gate("结论：可关注。", risk) == ("结论：可关注。", "")
     section = format_risk_section(risk)
     assert "结论资格" in section
     assert "止损位" in section

@@ -7,12 +7,23 @@
 
 from __future__ import annotations
 
-import re
-from typing import Any, Optional
+import logging
+from typing import Any
 
 from agents.langchain_runtime.deep_research.scoring import MIN_TIER_COVERAGE
 
-_BUY_WORDS = ("建议买入", "可以买入", "买入", "强烈推荐", "重仓")
+logger = logging.getLogger(__name__)
+
+# 等长替换：已流出的正文无法回撤，替换一旦改变长度，后续增量就会错位（残句/重复）。
+# 改这里必须保持「被替换词与替换词等长」。
+_BUY_WORD_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    ("建议买入", "建议观察"),
+    ("可以买入", "可以观察"),
+    ("强烈推荐", "谨慎观察"),
+    ("买入", "观察"),
+    ("重仓", "轻仓"),
+)
+_BUY_WORDS = tuple(word for word, _ in _BUY_WORD_REPLACEMENTS)
 _BEARISH_SIGNALS = {"MACD死叉", "KDJ死叉", "RSI超买", "均线空头排列"}
 
 
@@ -119,15 +130,69 @@ def build_risk_conditions(
     }
 
 
-def enforce_risk_gate(text: str, risk: dict) -> str:
-    """对已生成的结论文本强制执行风险门：不满足条件时把买入类措辞降级为观察。"""
-    if risk.get("can_buy"):
-        return text
-    replaced = text
+def downgrade_buy_words(text: str) -> str:
+    """把买入类措辞等长替换为观察类措辞（长度不变，可安全用于流式输出）。"""
+    result = text or ""
+    for word, replacement in _BUY_WORD_REPLACEMENTS:
+        result = result.replace(word, replacement)
+    return result
+
+
+def _safe_prefix_length(buffer: str) -> int:
+    """返回可安全发出的前缀长度：尾部可能是某个关键词的前半截，必须留到下一轮。"""
+    hold = 0
     for word in _BUY_WORDS:
-        replaced = replaced.replace(word, "保持观察")
-    notice = "\n\n> ⚠️ 风险门：本标的当前不满足买入类结论的前置条件（" + "；".join(risk.get("blocked_reasons") or ["存在未解除的风险条件"]) + "），相关措辞已强制降级为「保持观察」。以上内容仅供参考，不构成投资建议。"
-    return replaced.rstrip() + notice
+        for size in range(1, len(word)):
+            if buffer.endswith(word[:size]):
+                hold = max(hold, size)
+    return len(buffer) - hold
+
+
+class RiskGateStreamer:
+    """流式风险门：正文在 yield 之前完成措辞降级。
+
+    已流出的内容无法回撤，所以降级必须发生在发送前；等长替换保证总长度不变，
+    尾部保留可能是关键词前缀的字符，避免关键词被 chunk 边界切断而漏替换。
+    """
+
+    def __init__(self, risk: dict) -> None:
+        self._active = not risk.get("can_buy")
+        self._buffer = ""
+
+    def feed(self, text: str) -> str:
+        if not self._active:
+            return text
+        self._buffer += text
+        safe = _safe_prefix_length(self._buffer)
+        if safe <= 0:
+            return ""
+        head, self._buffer = self._buffer[:safe], self._buffer[safe:]
+        return downgrade_buy_words(head)
+
+    def flush(self) -> str:
+        if not self._active or not self._buffer:
+            return ""
+        tail, self._buffer = self._buffer, ""
+        return downgrade_buy_words(tail)
+
+
+def enforce_risk_gate(text: str, risk: dict) -> tuple[str, str]:
+    """最终校验并追加风险门提示，返回 (全文, 提示)；can_buy=True 时提示为空串。
+
+    措辞降级已在流式阶段完成（RiskGateStreamer），这里只校验并追加尾部提示。
+    不再按长度切片补发正文——替换会改变长度，切片起点会落进正文内部，
+    既把尾部重复发一遍，又让修正结果永远送不到前端。
+    """
+    if risk.get("can_buy"):
+        return text, ""
+    if any(word in (text or "") for word in _BUY_WORDS):
+        logger.warning("风险门最终校验发现正文仍含买入类措辞，流式降级存在未覆盖片段")
+    notice = (
+        "\n\n> ⚠️ 风险门：本标的当前不满足买入类结论的前置条件（"
+        + "；".join(risk.get("blocked_reasons") or ["存在未解除的风险条件"])
+        + "），相关措辞已强制降级为观察类表述。以上内容仅供参考，不构成投资建议。"
+    )
+    return text.rstrip() + notice, notice
 
 
 def format_risk_section(risk: dict) -> str:

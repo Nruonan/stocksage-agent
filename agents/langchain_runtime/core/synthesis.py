@@ -23,6 +23,10 @@ def synthesize_with_adapter(
     except Exception as exc:
         if on_error is not None:
             on_error(exc)
+        if emitted:
+            # 已经流出正文后再贴"未返回有效内容"会自相矛盾，只追加降级说明
+            yield "\n\n> 回答在生成中断开，以上为已获取部分。"
+            return
         yield fallback_answer(state)
         return
 

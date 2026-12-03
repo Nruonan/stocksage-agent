@@ -27,7 +27,7 @@ def evaluate_buffett_stream(stock_code: str, stock_name: str = "") -> Iterator[d
     try:
         data_context = _collect_stock_data(stock_code)
     except Exception as exc:
-        yield {"type": "error", "content": f"数据获取失败: {exc}", "message": f"数据获取失败: {exc}"}
+        yield {"type": "error", "code": "agent_error", "content": f"数据获取失败: {exc}", "message": f"数据获取失败: {exc}"}
         return
 
     yield {"type": "status", "content": "数据获取完成，开始巴菲特式评估分析..."}
@@ -50,7 +50,7 @@ def evaluate_buffett_stream(stock_code: str, stock_name: str = "") -> Iterator[d
             if not failed:
                 yield {"type": "done"}
         except Exception as exc:
-            yield {"type": "error", "content": f"分析过程出错: {exc}", "message": f"分析过程出错: {exc}"}
+            yield {"type": "error", "code": "agent_error", "content": f"分析过程出错: {exc}", "message": f"分析过程出错: {exc}"}
         return
 
     try:
@@ -85,7 +85,7 @@ def evaluate_buffett_stream(stock_code: str, stock_name: str = "") -> Iterator[d
         yield {"type": "delta", "content": report, "text": report}
         yield {"type": "done"}
     except Exception as exc:
-        yield {"type": "error", "content": f"分析过程出错: {exc}", "message": f"分析过程出错: {exc}"}
+        yield {"type": "error", "code": "agent_error", "content": f"分析过程出错: {exc}", "message": f"分析过程出错: {exc}"}
 
 
 def _collect_stock_data(stock_code: str) -> str:

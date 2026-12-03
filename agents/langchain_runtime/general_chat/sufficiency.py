@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import re
 
-from .evidence import ToolExecutionResult
+from .evidence import ToolExecutionResult, looks_like_tool_failure
 
-_GAP_KEYWORDS = ("错误", "异常", "未配置", "未返回", "查询失败", "未找到", "失败")
 _PRICE_PATTERNS = (r"最新价", r"现价", r"收盘价", r"股价", r"price")
 _CHANGE_PATTERNS = (r"涨跌幅", r"涨跌", r"change")
 _PERIOD_PATTERNS = (r"报告期", r"截止", r"20\d{2}[-年]")
@@ -59,7 +58,7 @@ def is_usable(result: ToolExecutionResult) -> bool:
     text = (result.output or "").strip()
     if result.status != "ok" or not text:
         return False
-    return not any(keyword in text for keyword in _GAP_KEYWORDS)
+    return not looks_like_tool_failure(text)
 
 
 def _has(text: str, patterns: tuple[str, ...]) -> bool:

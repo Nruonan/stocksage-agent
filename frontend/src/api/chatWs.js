@@ -19,6 +19,14 @@ const BASE_RECONNECT_DELAY_MS = 800
 const PING_INTERVAL_MS = 25000
 // 超过该时长没有任何 pong/业务帧即判定死连接（服务端 75s 无入站帧会主动断开）
 const PONG_TIMEOUT_MS = 70000
+// 软失败：服务端仍会继续产出正文并以 chat.done 收尾，不能在此终结本轮
+export const SOFT_ERROR_CODES = new Set([
+  'tool_failed',
+  'gap_incomplete',
+  'budget_exhausted',
+  'deep_degraded',
+  'llm_failed',
+])
 
 function buildWsUrl() {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -49,11 +57,14 @@ export function createChatChannel({ onEvent, onStateChange } = {}) {
     if (!pending) return
     const { resolve, reject } = pending
     pending = null
-    if (event && event.type === 'error' && event.code !== 'agent_error') {
-      reject(new Error(event.message || '对话失败'))
-    } else {
-      resolve(event)
+    if (event && event.type === 'error') {
+      // 带上 code，调用方据此区分硬失败类型；真实原因走 message
+      const error = new Error(event.message || event.content || '对话失败')
+      error.code = event.code || ''
+      reject(error)
+      return
     }
+    resolve(event)
   }
 
   function dispatch(event) {
@@ -170,7 +181,13 @@ export function createChatChannel({ onEvent, onStateChange } = {}) {
     trackSeq(event)
     dispatch(event)
 
-    if (event.type === 'chat.done' || event.type === 'error') {
+    if (event.type === 'chat.done') {
+      settlePending(event)
+      return
+    }
+    if (event.type === 'error') {
+      // 软失败不终结本轮：后续还有 delta 与 chat.done，提前 reject 会丢掉剩余正文
+      if (SOFT_ERROR_CODES.has(event.code)) return
       settlePending(event)
     }
   }
