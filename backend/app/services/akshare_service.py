@@ -49,6 +49,8 @@ TTL_FUND = 6 * 3600.0
 # 接口分组与最小调用间隔（秒）。push2 系列限制最严。
 _GROUP_INTERVAL: dict[str, float] = {
     "push2": 2.0,
+    # 历史行情/资金流走 push2his，与实时快照 push2 是不同域名与限流池，单独排队
+    "push2his": 2.0,
     "datacenter": 0.6,
     "default": 0.6,
     # 港股 / 美股独立分组，避免与 A 股 push2 共享限流池
@@ -138,8 +140,10 @@ _BREAKER_SECONDS = 300.0
 _breaker: dict[str, float] = {}
 
 
-def _breaker_check(group: str, source: str) -> None:
-    until = _breaker.get(group, 0.0)
+def _breaker_check(source: str) -> None:
+    """按接口名判定熔断：东财限流阈值是按接口（ut/fields）独立的，
+    日K被限流不该连带熔断资金流/快照，否则一个接口限流会让整份报告缺章。"""
+    until = _breaker.get(source, 0.0)
     if until > time.monotonic():
         raise AkshareError(
             f"{source} 处于限流熔断期（剩余 {int(until - time.monotonic())}s），直接使用备用源",
@@ -244,7 +248,7 @@ def _call(
     admitted = False
     attempt = 0
     while True:
-        _breaker_check(group, source)
+        _breaker_check(source)
         if slow:
             if not admitted:
                 _slow_begin(source)
@@ -271,8 +275,8 @@ def _call(
             raise
         except Exception as exc:  # akshare 内部异常类型不稳定，统一在此归类
             if _is_rate_limited(exc):
-                # 熔断：限流后一段时间内跳过该分组，避免每次请求都先等东财超时
-                _breaker[group] = time.monotonic() + _BREAKER_SECONDS
+                # 熔断：限流后一段时间内跳过该接口，避免每次请求都先等东财超时
+                _breaker[source] = time.monotonic() + _BREAKER_SECONDS
                 raise AkshareError(
                     f"{source} 触发东方财富限流，请稍后重试：{exc}",
                     kind="rate_limited",
@@ -830,7 +834,7 @@ def stock_hist(code: str, start_date: str = "", end_date: str = "", adjust: str 
     try:
         rows = _records(
             _call(
-                "push2",
+                "push2his",
                 "stock_zh_a_hist_em",
                 ak.stock_zh_a_hist_em,
                 symbol=target,
@@ -1749,7 +1753,7 @@ def stock_fund_flow(code: str, days: int = 30) -> list[dict]:
 
         rows = _records(
             _call(
-                "push2",
+                "push2his",
                 "stock_fund_flow_individual_hist_em",
                 ak.stock_fund_flow_individual_hist_em,
                 symbol=target,
