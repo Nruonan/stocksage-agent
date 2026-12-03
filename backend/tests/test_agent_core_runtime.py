@@ -1300,14 +1300,16 @@ def test_resolved_stock_trend_plan_fetches_market_data_and_mx_sentiment():
         decision,
         resolved_entities=[StockEntity(code="601899", name="紫金矿业", confidence=1.0, source="test")],
     )
-    tools = [step.tool for step in plan.steps]
+    tools = [step.tool for step in [*plan.steps, *plan.lazy_steps]]
 
     assert "current_time" in tools
     assert "structured_market_data" in tools
+    # 舆情为 if_ok 槽位：进入惰性计划，must 证据足够时不再执行（#54）
     assert "mx_search" in tools
     assert "tavily_search" not in tools
     assert "sentiment_ai" not in tools
-    assert plan.needs_sentiment_analysis is True
+    assert plan.needs_sentiment_analysis is False
+    assert plan.lazy_needs_sentiment_analysis is True
     assert any("target_type=single_stock" in step.input for step in plan.steps)
 
 
@@ -1506,25 +1508,22 @@ class _FakeResolution:
         self.gaps = []
 
 
-def test_coordinator_uses_core_pipeline_when_configured(monkeypatch):
+def test_coordinator_ignores_removed_core_pipeline_flag(monkeypatch):
+    """阶段 7 起 core 模式已下线：设置该开关也必须落到 v2 管道，避免两条链路行为不一致。"""
     from agents.langchain_runtime import coordinator
+    from agents.langchain_runtime.general_chat import pipeline
 
     captured = {}
 
-    class FakeRuntime:
-        def __init__(self, adapter):
-            captured["adapter"] = adapter
-
-        def stream(self, request):
-            captured["request"] = request
-            yield {"type": "delta", "content": "core answer"}
+    def fake_general_chat_stream(user_message, history, selected_tools, session_entity=None):
+        captured["message"] = user_message
+        yield {"type": "delta", "content": "v2 answer"}
 
     monkeypatch.setenv("GENERAL_CHAT_PIPELINE", "core")
-    monkeypatch.setattr(coordinator, "AgentRuntime", FakeRuntime)
+    monkeypatch.setattr(pipeline, "general_chat_stream", fake_general_chat_stream)
 
     events = list(coordinator.coordinator_general_chat_stream("什么是分散投资", history=[], selected_tools=[]))
 
-    assert {"type": "delta", "content": "core answer"} in events
+    assert {"type": "delta", "content": "v2 answer"} in events
     assert events[-1] == {"type": "done"}
-    assert captured["request"].message == "什么是分散投资"
-    assert captured["request"].agent_type == "general_chat"
+    assert captured["message"] == "什么是分散投资"

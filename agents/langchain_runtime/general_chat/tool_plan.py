@@ -1,8 +1,8 @@
 """Turn planner slots into a budgeted, deterministic tool plan.
 
 槽位 → 工具的唯一映射发生在这里：
-- `must` 一律立项；
-- `if_ok` 受 `MAX_IF_OK_SLOTS` 预算约束，超出记缺口；
+- `must` 一律立项，进 `steps`；
+- `if_ok` 进 `lazy_steps`，由 must 结果返回后的充分性判定决定是否执行（#54）；
 - `optional` 本轮不执行，只登记为跳过的槽位。
 """
 
@@ -32,11 +32,14 @@ class ToolStep(BaseModel):
 
 class ToolPlanResult(BaseModel):
     steps: list[ToolStep] = Field(default_factory=list)
+    # #54：if_ok 步骤下沉为惰性计划，must 结果足够时不再执行
+    lazy_steps: list[ToolStep] = Field(default_factory=list)
     entities: list[StockEntity] = Field(default_factory=list)
     gaps: list[str] = Field(default_factory=list)
     slot_gaps: list[SlotGap] = Field(default_factory=list)
     skipped_slots: list[str] = Field(default_factory=list)
     needs_sentiment_analysis: bool = False
+    lazy_needs_sentiment_analysis: bool = False
     needs_clarification: bool = False
     clarification: str = ""
 
@@ -59,18 +62,25 @@ def build_tool_plan(
     plan = ToolPlanResult(entities=entities)
     chosen, skipped = _select_slots(decision)
     plan.skipped_slots = skipped
-    plan.needs_sentiment_analysis = "sentiment" in chosen
+    sentiment_priority = decision.slot_priority("sentiment") if "sentiment" in chosen else ""
+    plan.needs_sentiment_analysis = sentiment_priority == "must"
+    plan.lazy_needs_sentiment_analysis = bool(sentiment_priority) and sentiment_priority != "must"
 
     stock_deps = ["stock_resolver"] if "entity" in chosen else []
     sections = _structured_sections(chosen, decision)
     structured_done = False
+    # structured_market_data 同时服务 quote/financial，只要有一个是 must 就必须在前段执行
+    structured_must = any(
+        decision.slot_priority(slot_id) == "must" for slot_id in ("quote", "financial") if slot_id in chosen
+    )
 
     for slot in decision.slots:
         if slot.id not in chosen:
             continue
+        lazy = slot.priority != "must"
         if slot.id == "entity":
             if decision.stock_mentions:
-                plan.steps.append(
+                _target(plan, lazy).append(
                     ToolStep(
                         tool="stock_resolver",
                         input=", ".join(decision.stock_mentions),
@@ -79,7 +89,7 @@ def build_tool_plan(
                     )
                 )
         elif slot.id == "time":
-            plan.steps.append(
+            _target(plan, lazy).append(
                 ToolStep(tool="current_time", reason="需要确认当前日期和数据时点。", required=True)
             )
         elif slot.id in {"quote", "financial"}:
@@ -95,9 +105,10 @@ def build_tool_plan(
                 stock_deps=stock_deps,
                 has_stock_code=has_stock_code,
                 slot_id=slot.id,
+                lazy=not structured_must,
             )
         elif slot.id == "sentiment":
-            plan.steps.append(
+            _target(plan, lazy).append(
                 ToolStep(
                     tool="mx_search",
                     input=f"{target_label} 最新 资讯 公告 研报".strip(),
@@ -107,7 +118,7 @@ def build_tool_plan(
                 )
             )
         elif slot.id == "web":
-            plan.steps.append(
+            _target(plan, lazy).append(
                 ToolStep(
                     tool="tavily_search",
                     input=f"{target_label} 最新 金融 市场 行业".strip(),
@@ -117,11 +128,11 @@ def build_tool_plan(
                 )
             )
         elif slot.id == "advisor":
-            plan.steps.append(
+            _target(plan, lazy).append(
                 ToolStep(
                     tool="advisor",
                     reason="需要基于证据和用户偏好生成投资参考。",
-                    depends_on=_advisor_dependencies(plan.steps),
+                    depends_on=_advisor_dependencies([*plan.steps, *plan.lazy_steps]),
                     required=slot.priority == "must",
                 )
             )
@@ -133,7 +144,7 @@ def build_tool_plan(
                     slot="buffett",
                 )
             elif has_stock_code:
-                plan.steps.append(
+                _target(plan, lazy).append(
                     ToolStep(
                         tool="buffett",
                         input=f"{stock_label} 巴菲特价值投资评估",
@@ -161,6 +172,8 @@ def build_tool_plan(
         plan.clarification = f"我识别到 {', '.join(unresolved)}，但无法确认 6 位 A 股代码，请补充股票代码后再继续。"
 
     plan.steps = _dedupe_steps(plan.steps)
+    must_tools = {step.tool for step in plan.steps}
+    plan.lazy_steps = [step for step in _dedupe_steps(plan.lazy_steps) if step.tool not in must_tools]
     return plan
 
 
@@ -183,6 +196,10 @@ def _select_slots(decision: PlannerDecision) -> tuple[set[str], list[str]]:
     return chosen, skipped
 
 
+def _target(plan: ToolPlanResult, lazy: bool) -> list[ToolStep]:
+    return plan.lazy_steps if lazy else plan.steps
+
+
 def _add_structured_step(
     plan: ToolPlanResult,
     decision: PlannerDecision,
@@ -193,6 +210,7 @@ def _add_structured_step(
     stock_deps: list[str],
     has_stock_code: bool,
     slot_id: str,
+    lazy: bool = False,
 ) -> None:
     if _supports_structured_market_data(decision):
         reason = f"需要结构化查询{_target_type_label(decision.target_type)}的行情、基本面或历史对比数据。"
@@ -210,7 +228,7 @@ def _add_structured_step(
             priority=decision.slot_priority(slot_id),
         )
         return
-    plan.steps.append(
+    _target(plan, lazy).append(
         ToolStep(
             tool="structured_market_data",
             input=query,

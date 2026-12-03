@@ -25,6 +25,8 @@ class ToolExecutionResult(BaseModel):
     category: str = "general"
     status: str = "ok"
     error: str = ""
+    # #26：失败时的替代路径建议，进入 gaps 供模型与前端共同使用
+    hint: str = ""
 
 
 class EvidenceItem(BaseModel):
@@ -62,6 +64,8 @@ def build_evidence(
         if result.status != "ok" or _looks_like_gap(text):
             item_gaps.append(truncate_at_natural_boundary(text, 160, "..."))
             confidence = 0.35
+        if result.hint and result.hint not in item_gaps:
+            item_gaps.append(result.hint)
         excerpt_limit = _raw_excerpt_limit(result)
         evidence.append(
             EvidenceItem(

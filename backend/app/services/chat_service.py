@@ -69,8 +69,14 @@ def iter_chat_stream_events(
         )
     )
     active_session_id = None
+    session_stock_code = ""
+    session_stock_name = ""
     if session_result.get("success"):
-        active_session_id = session_result["session"]["id"]
+        session = session_result["session"]
+        active_session_id = session["id"]
+        # #25：会话标的只用于指代句继承，不写入 text/落库，避免"大盘怎么样"被当成个股
+        session_stock_code = (session.get("stock_code") or "").strip()
+        session_stock_name = (session.get("stock_name") or "").strip()
         yield {
             "type": "meta",
             "session_id": active_session_id,
@@ -120,7 +126,14 @@ def iter_chat_stream_events(
                 )
 
         stream = (
-            asys.general_chat_stream(text, merged_history, selected_tools=selected_tools or [])
+            asys.general_chat_stream(
+                text,
+                merged_history,
+                selected_tools=selected_tools or [],
+                session_entity=_session_entity(
+                    code or session_stock_code, name or session_stock_name
+                ),
+            )
             if general_chat
             else asys.chat_stream(text, merged_history)
         )
@@ -147,6 +160,16 @@ def iter_chat_stream_events(
             logger.warning("保存本轮对话失败: session=%s error=%s", active_session_id, exc)
         if session_lock is not None:
             _release_session_lock(session_lock)
+
+
+def _session_entity(code: str, name: str):
+    """把会话标的包装成 StockEntity，供快通道指代句继承；无代码返回 None。"""
+    target = (code or "").strip()
+    if not target:
+        return None
+    from agents.langchain_runtime.general_chat.entities import StockEntity
+
+    return StockEntity(code=target, name=(name or "").strip(), confidence=0.85, source="session")
 
 
 def iter_general_chat_stream_events(

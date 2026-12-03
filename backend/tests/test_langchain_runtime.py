@@ -1062,18 +1062,19 @@ def test_general_chat_pipeline_emits_observable_trace_events(monkeypatch):
     traces = [event for event in events if event.get("type") == "trace"]
     stages = [event.get("stage") for event in traces]
 
-    # 里程碑阶段按序出现，工具开始/结束事件插在 tool_plan 与 tool_results 之间
+    # 里程碑阶段按序出现（route 为 #24 新增的前置路由），工具开始/结束事件插在 tool_plan 与 tool_results 之间
     milestones = [stage for stage in stages if not stage.startswith("tool_call_")]
-    assert milestones == ["intent", "entity_resolution", "tool_plan", "tool_results"]
+    assert milestones == ["route", "intent", "entity_resolution", "tool_plan", "tool_results"]
     assert "tool_call_started" in stages
     assert "tool_call_completed" in stages
     assert stages.index("tool_call_started") > stages.index("tool_plan")
     assert stages.index("tool_call_completed") < stages.index("tool_results")
-    assert traces[0]["payload"]["topic_type"] == "stock_investment_judgement"
-    assert traces[1]["payload"]["entities"][0]["code"] == "600584"
-    assert "structured_market_data" in traces[2]["payload"]["tools"]
-    assert "mx_search" in traces[2]["payload"]["tools"]
-    assert "tavily_search" not in traces[2]["payload"]["tools"]
+    assert traces[0]["stage"] == "route"
+    assert traces[1]["payload"]["topic_type"] == "stock_investment_judgement"
+    assert traces[2]["payload"]["entities"][0]["code"] == "600584"
+    assert "structured_market_data" in traces[3]["payload"]["tools"]
+    assert "mx_search" in traces[3]["payload"]["tools"]
+    assert "tavily_search" not in traces[3]["payload"]["tools"]
     tool_results_trace = next(trace for trace in traces if trace["stage"] == "tool_results")
     assert tool_results_trace["payload"]["ok_tools"]
 
@@ -1708,7 +1709,7 @@ def test_coordinator_general_chat_stream_skips_agent_routing(monkeypatch):
     from agents.langchain_runtime import coordinator
     from agents.langchain_runtime.general_chat import pipeline
 
-    def fake_general_chat_stream(user_message, history, selected_tools):
+    def fake_general_chat_stream(user_message, history, selected_tools, session_entity=None):
         yield {"type": "delta", "content": "通用金融回答"}
 
     def forbidden_select_agents(message, history):
@@ -1961,7 +1962,7 @@ def test_general_chat_stream_preserves_assistant_history_for_context(monkeypatch
         return {"success": True, "id": 808}
 
     class FakeAgentSystem:
-        def general_chat_stream(self, user_message, history, selected_tools):
+        def general_chat_stream(self, user_message, history, selected_tools, session_entity=None):
             captured["history"] = history
             yield {"type": "delta", "content": "回答"}
             yield {"type": "done"}

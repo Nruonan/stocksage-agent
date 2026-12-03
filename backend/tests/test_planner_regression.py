@@ -38,7 +38,9 @@ def test_planner_regression_case(case):
 
     assert decision.target_type == case["target_type"], decision.target_type
     assert [(slot.id, slot.priority) for slot in decision.slots] == case["slots"]
-    assert [step.tool for step in plan.steps] == case["tools"]
+    # #54 起 if_ok 步骤下沉到 lazy_steps：断言工具集合不变，不锁死分段位置
+    planned_tools = [step.tool for step in plan.steps] + [step.tool for step in plan.lazy_steps]
+    assert sorted(planned_tools) == sorted(case["tools"])
     assert plan.needs_clarification is case.get("clarification", False)
 
 def test_regression_matrix_covers_key_dimensions():
