@@ -39,7 +39,7 @@ def run_sentiment(stock_code: str, stock_name: str = "", max_answer_chars: Optio
             task=build_sentiment_task(stock_code, stock_name, max_answer_chars),
             tools=[mx_search_tool],
             temperature=0.3,
-            max_tokens=4096,
+            max_tokens=12800,
             operation="sentiment.invoke",
         )
         return _cap(text, max_answer_chars)
@@ -58,7 +58,7 @@ def analyze_sentiment_stream(stock_code: str, stock_name: str = "") -> Iterator[
             task=build_sentiment_task(stock_code, stock_name),
             tools=[mx_search_tool],
             temperature=0.3,
-            max_tokens=4096,
+            max_tokens=12800,
             operation="sentiment.stream",
         ):
             failed = failed or event.get("type") == "error"

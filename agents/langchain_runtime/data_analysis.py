@@ -44,7 +44,7 @@ def run_data_analysis(stock_code: str, stock_name: str = "", max_answer_chars: O
             task=build_data_task(stock_code, stock_name, max_answer_chars),
             tools=[mx_data_tool],
             temperature=0.2,
-            max_tokens=4096,
+            max_tokens=12800,
             operation="data.invoke",
         )
         return _cap(text, max_answer_chars)
@@ -63,7 +63,7 @@ def analyze_data_stream(stock_code: str, stock_name: str = "") -> Iterator[dict]
             task=build_data_task(stock_code, stock_name),
             tools=[mx_data_tool],
             temperature=0.2,
-            max_tokens=4096,
+            max_tokens=12800,
             operation="data.stream",
         ):
             failed = failed or event.get("type") == "error"

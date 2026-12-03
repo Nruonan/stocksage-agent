@@ -55,11 +55,11 @@ scripts/build_exe.py    PyInstaller 打包；run_exe.py 一体化运行入口
 
 ### 3. 通用金融聊天
 
-`POST /api/v1/chat/general/stream`（另有 WebSocket 变体 `WS /api/v1/chat/ws`，见 `api/chat_ws.py` + `services/chat_ws_hub.py`）→ `services/chat_service.py` → `agents/langchain_runtime/general_chat/pipeline.py`：语义规划（`planner.py`）→ 工具计划（`tool_plan.py`）→ 执行（`executor.py`，工具来自 `tool_registry.py`）→ 证据聚合（`evidence.py`）→ 合成（`prompts.py`）。单维度结果直接推送，多维度由 LLM 流式整合，篇幅由 `agents/text_truncation.py` 控制在自然边界。
+`WS /api/v1/chat/ws`（唯一入口，见 `api/chat_ws.py` + `services/chat_ws_hub.py`；旧 HTTP NDJSON 端点已删除）→ `services/chat_service.py` → `agents/langchain_runtime/general_chat/pipeline.py`：语义规划（`planner.py` 输出 `slots[{id, priority}]` + `answer_shape`）→ 工具计划（`tool_plan.py` 按 must/if_ok/optional 与预算裁剪、给 `structured_market_data` 传 `sections=`）→ 执行（`executor.py`，工具来自 `tool_registry.py`，每步发 `tool_call_*` 事件）→ 证据聚合（`evidence.py`，条目带 `slot`/`as_of`）→ 合成（`prompts.py`）。WS 层把事件映射为 `chat.delta/trace/tool_start/tool_result/tool_retry/evidence/done`，`session.resume` 按 `seq` 断线续传；篇幅由 `agents/text_truncation.py` 控制在自然边界。
 
 ### 4. 股票对话 + 协调者调度
 
-`POST /api/v1/chat/stream` → `chat_service.py` → `agents/langchain_runtime/coordinator.py`：LLM 结构化路由输出 `none` / `data` / `sentiment` / `advisor` 组合 → 子 Agent 非流式顺序执行（带字数上限）→ 单一结果直推，多结果流式整合。会话与洞察落 `conversation`、`session_insight` 表。
+`WS /api/v1/chat/ws` 的 `mode=analysis` → `chat_service.py` → `agents/langchain_runtime/coordinator.py`：LLM 结构化路由输出 `none` / `data` / `sentiment` / `advisor` 组合 → 子 Agent 非流式顺序执行（带字数上限，core runtime 会逐条推 `tool_call_*` 事件）→ 单一结果直推，多结果流式整合。会话与洞察落 `conversation`、`session_insight` 表。
 
 ### 5. 数据源调用入口（工具注册表）
 
@@ -90,8 +90,8 @@ docker compose up -d                       # 前端 8080 / 后端 8000 / Postgre
 ```
 
 - `agents/tests/test.py` 是需要 yfinance 的手工脚本，不在 pytest 采集范围内，勿放进 `backend/tests/`。
-- 测试基线（现状）：119 passed / 7 failed。已知既有失败分布于 `test_agent_core_runtime.py`（工具注册表选择契约）与 `test_langchain_runtime.py`（structured_market_data 格式化、若干 API 异步调用）——修复前不要把它们误判为本次改动引入的回归。
-- 测试基线（现状）：129 passed / 7 failed。已知既有失败分布于 `test_agent_core_runtime.py`（工具注册表选择契约）与 `test_langchain_runtime.py`（structured_market_data 格式化、若干 API 异步调用）——修复前不要把它们误判为本次改动引入的回归。
+- 测试基线（现状）：161 passed / 7 failed。已知既有失败分布于 `test_agent_core_runtime.py`（工具注册表选择契约）与 `test_langchain_runtime.py`（structured_market_data 格式化、若干 API 异步调用）——修复前不要把它们误判为本次改动引入的回归。规划器回归集在 `backend/tests/test_planner_regression.py`（用例数据在 `agents/tests/planner_regression_cases.py`，不依赖 LLM）。
+
 ## 编码风格与命名约定
 
 - Python 3.10+，4 空格缩进；新文件优先 `from __future__ import annotations` 并写模块级 docstring（backend 中文、`agents/langchain_runtime` 英文）。

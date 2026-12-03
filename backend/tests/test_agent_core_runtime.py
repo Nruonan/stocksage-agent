@@ -1272,7 +1272,7 @@ def test_stock_name_question_requires_market_data_and_mx_sentiment():
     assert decision.needs_stock_resolution is True
 
 
-def test_stock_code_question_requires_market_data_and_mx_sentiment():
+def test_stock_code_performance_question_plans_quote_slot_only():
     from agents.langchain_runtime.general_chat.planner import strong_signal_decision
 
     decision = strong_signal_decision("601899 today performance")
@@ -1280,9 +1280,14 @@ def test_stock_code_question_requires_market_data_and_mx_sentiment():
     assert decision.target_type == "single_stock"
     assert decision.needs_current_time is True
     assert decision.needs_market_data is True
-    assert decision.needs_financial_data is True
-    assert decision.needs_sentiment is True
-    assert decision.needs_advisor is True
+    # 纯行情问题只声明时间 + 行情槽位，不再连带财务/舆情/投资参考
+    assert decision.needs_financial_data is False
+    assert decision.needs_sentiment is False
+    assert decision.needs_advisor is False
+    assert [(slot.id, slot.priority) for slot in decision.slots] == [
+        ("time", "must"),
+        ("quote", "must"),
+    ]
 
 
 def test_resolved_stock_trend_plan_fetches_market_data_and_mx_sentiment():

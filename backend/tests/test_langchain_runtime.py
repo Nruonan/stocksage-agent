@@ -360,7 +360,7 @@ def test_general_chat_planner_llm_decides_stock_field_data_needs(monkeypatch):
     assert decision.topic_type == "stock_field_data_request"
 
 
-def test_general_chat_planner_repairs_single_stock_analysis_missing_tool_needs(monkeypatch):
+def test_general_chat_planner_derives_slots_when_llm_omits_tool_needs(monkeypatch):
     import json
 
     from agents.langchain_runtime.general_chat import planner
@@ -399,9 +399,15 @@ def test_general_chat_planner_repairs_single_stock_analysis_missing_tool_needs(m
 
     assert decision.needs_market_data is True
     assert decision.needs_financial_data is True
-    assert decision.needs_sentiment is True
+    # 事实型问题（涨跌幅/股价/财报数字）不再被强行种上舆情与投资参考
+    assert decision.needs_sentiment is False
     assert decision.needs_web_search is False
-    assert decision.needs_advisor is True
+    assert decision.needs_advisor is False
+    assert [(slot.id, slot.priority) for slot in decision.slots] == [
+        ("time", "must"),
+        ("quote", "must"),
+        ("financial", "must"),
+    ]
 
 
 def test_general_chat_final_answer_prompt_requires_richer_data_driven_output():
@@ -516,7 +522,7 @@ def test_general_chat_planner_detects_stock_price_performance_and_report_fields(
     assert decision.stock_codes == ["300308"]
     assert decision.needs_market_data is True
     assert decision.needs_financial_data is True
-    assert decision.needs_advisor is True
+    assert decision.needs_advisor is False
 
 
 def test_general_chat_tool_plan_uses_structured_data_for_sector_index_and_fund():
@@ -1056,13 +1062,20 @@ def test_general_chat_pipeline_emits_observable_trace_events(monkeypatch):
     traces = [event for event in events if event.get("type") == "trace"]
     stages = [event.get("stage") for event in traces]
 
-    assert stages == ["intent", "entity_resolution", "tool_plan", "tool_results"]
+    # 里程碑阶段按序出现，工具开始/结束事件插在 tool_plan 与 tool_results 之间
+    milestones = [stage for stage in stages if not stage.startswith("tool_call_")]
+    assert milestones == ["intent", "entity_resolution", "tool_plan", "tool_results"]
+    assert "tool_call_started" in stages
+    assert "tool_call_completed" in stages
+    assert stages.index("tool_call_started") > stages.index("tool_plan")
+    assert stages.index("tool_call_completed") < stages.index("tool_results")
     assert traces[0]["payload"]["topic_type"] == "stock_investment_judgement"
     assert traces[1]["payload"]["entities"][0]["code"] == "600584"
     assert "structured_market_data" in traces[2]["payload"]["tools"]
     assert "mx_search" in traces[2]["payload"]["tools"]
     assert "tavily_search" not in traces[2]["payload"]["tools"]
-    assert traces[3]["payload"]["ok_tools"]
+    tool_results_trace = next(trace for trace in traces if trace["stage"] == "tool_results")
+    assert tool_results_trace["payload"]["ok_tools"]
 
 
 def test_general_chat_pipeline_keeps_preferences_out_of_planner_but_in_final_answer(monkeypatch):
