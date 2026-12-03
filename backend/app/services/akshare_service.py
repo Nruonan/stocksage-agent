@@ -27,6 +27,7 @@ from typing import Any, Callable, Optional
 
 from app.config import settings
 from app.services.mx_timed_cache import get_mx_timed_cache
+from app.services.redis_cache import get_redis_cache
 from app.utils import akshare_fixture
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,11 @@ TTL_PROFILE = 24 * 3600.0
 TTL_HOLDERS = 24 * 3600.0
 TTL_CODE_LIST = 24 * 3600.0
 TTL_HIST = 3600.0
+# 个股日K：盘中当日 K 线仍在变化，取 5 分钟；指数日线沿用 TTL_HIST
+TTL_HIST_STOCK = 300.0
+
+# 日K缓存按全量区间落一份，调用方的区间差异由上层切片消化
+_FULL_HIST_START = "19900101"
 TTL_NEWS = 600.0
 TTL_NOTICE = 3600.0
 TTL_RESEARCH = 3600.0
@@ -53,11 +59,6 @@ _GROUP_INTERVAL: dict[str, float] = {
     "push2his": 2.0,
     "datacenter": 0.6,
     "default": 0.6,
-    # 港股 / 美股独立分组，避免与 A 股 push2 共享限流池
-    "hk_push2": 2.0,
-    "us_push2": 2.0,
-    "hk_datacenter": 0.6,
-    "us_datacenter": 0.6,
 }
 
 _RETRYABLE_MARKERS = (
@@ -73,16 +74,16 @@ _RETRYABLE_MARKERS = (
 
 # akshare 远端调用专用线程池与超时：让限速 sleep 与网络等待都发生在有界池内，
 # 不再占用 FastAPI 默认 to_thread 线程池；排队过长直接拒绝，避免线程被 sleep 占满。
-_AKSHARE_MAX_WORKERS = max(2, int(os.getenv("AKSHARE_MAX_WORKERS", "8")))
+_AKSHARE_MAX_WORKERS = max(2, int(os.getenv("AKSHARE_MAX_WORKERS", "4")))
 _AKSHARE_CALL_TIMEOUT = max(5.0, float(os.getenv("AKSHARE_CALL_TIMEOUT", "45")))
 _THROTTLE_MAX_WAIT = max(1.0, float(os.getenv("AKSHARE_THROTTLE_MAX_WAIT", "30")))
 _ak_executor = ThreadPoolExecutor(max_workers=_AKSHARE_MAX_WORKERS, thread_name_prefix="akshare")
 
-# 慢速全量快照（新浪美股/港股是逐页爬取数百页，单次 5~15 分钟）隔离到独立小池：
-# 主池超时后 future 无法取消，爬虫会继续霸占线程；连续几次请求就能把主池 8 个线程占满，
-# 拖死财务/日K/指数等其它数据源接口。这里单独放 2 个 worker，并用准入 + 冷却熔断
-# 保证同一慢源同时只跑一份、冷却期内不再重试（美股/港股各自一份，互不排队）。
-_SLOW_SOURCES = frozenset({"stock_us_spot_sina", "stock_hk_spot_sina"})
+# 慢速全量快照（逐页爬取数百页，单次远超调用方超时）隔离到独立小池：
+# 主池超时后 future 无法取消，爬虫会继续霸占线程；连续几次请求就能把主池线程占满。
+# 这里单独放少量 worker，并用准入 + 冷却熔断保证同一慢源同时只跑一份。
+# 当前 A 股链路没有慢源（原港美全市场快照已下线），机制保留给后续新增的逐页爬取接口。
+_SLOW_SOURCES: frozenset[str] = frozenset()
 _SLOW_MAX_WORKERS = max(1, int(os.getenv("AKSHARE_SLOW_MAX_WORKERS", "2")))
 _SLOW_BREAKER_SECONDS = max(60.0, float(os.getenv("AKSHARE_SLOW_BREAKER_SECONDS", "900")))
 _slow_executor = ThreadPoolExecutor(max_workers=_SLOW_MAX_WORKERS, thread_name_prefix="akshare-slow")
@@ -203,6 +204,7 @@ def _slow_throttled_call(source: str, group: str, fn: Callable[..., Any], args: 
 
 def _throttled_call(group: str, fn: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
     """在 akshare 专用线程池里先限速再执行远端调用。"""
+    _throttle.wait(group)
     return fn(*args, **kwargs)
 
 
@@ -328,15 +330,52 @@ def _pick(row: dict, *names: str) -> Any:
 
 
 def _cache_get(dataset: str, key: str, ttl: float) -> Any:
-    return get_mx_timed_cache().get_fresh(_cache_key(dataset, key), ttl)
+    ck = _cache_key(dataset, key)
+    cached = get_mx_timed_cache().get_fresh(ck, ttl)
+    if cached is not None:
+        return cached
+    l2 = get_redis_cache()
+    if l2 is None:
+        return None
+    payload = l2.get(ck)
+    if payload is not None:
+        get_mx_timed_cache().set(ck, payload)  # 回填 L1，后续请求不再走 Redis
+    return payload
 
 
-def _cache_set(dataset: str, key: str, payload: Any) -> None:
-    get_mx_timed_cache().set(_cache_key(dataset, key), payload)
+def _cache_set(dataset: str, key: str, payload: Any, ttl: float) -> None:
+    ck = _cache_key(dataset, key)
+    get_mx_timed_cache().set(ck, payload)
+    if ttl <= 0:
+        return
+    l2 = get_redis_cache()
+    if l2 is not None:
+        l2.set(ck, payload, ttl)
+
+
+# 缓存 key 的 schema 版本：字段口径变更时递增，一次性让旧结构失效，避免新旧混读
+_CACHE_SCHEMA_VERSION = "v1"
 
 
 def _cache_key(dataset: str, key: str) -> str:
-    return get_mx_timed_cache().make_key(f"ak:{dataset}", key)
+    return get_mx_timed_cache().make_key(f"ak:{dataset}:{_CACHE_SCHEMA_VERSION}", key)
+
+
+def _merge_series(base: list[dict], new: list[dict], field: str) -> list[dict]:
+    """按时间字段合并增量：新值覆盖同日期旧值，结果按时间升序。
+
+    日期格式统一为 ``YYYY-MM-DD``（日K）或 ``YYYY-MM-DD HH:MM:SS``（分钟线），
+    字典序与时间序一致，故直接 ``sorted`` 即可。
+    """
+    if not base:
+        return new
+    merged: dict[str, dict] = {}
+    for row in base:
+        merged[str(row.get(field) or "")] = row
+    for row in new:
+        merged[str(row.get(field) or "")] = row
+    merged.pop("", None)
+    return [merged[k] for k in sorted(merged)]
 
 
 # =============================================================================
@@ -436,7 +475,7 @@ def _refresh_spot_bg() -> None:
         _spot_refreshing = True
     try:
         rows, _meta = _fetch_spot_live()
-        _cache_set("spot_all", "a_share", rows)
+        _cache_set("spot_all", "a_share", rows, TTL_SPOT)
         _save_spot_disk(rows)
         logger.info("全市场快照后台刷新完成：%d 行", len(rows))
     except Exception as exc:
@@ -474,7 +513,7 @@ def _load_spot_all_miss() -> tuple[list[dict], dict]:
             return rows, _stale_meta(age, "akshare:spot_disk_snapshot")
 
     rows, meta = _fetch_spot_live()
-    _cache_set("spot_all", "a_share", rows)
+    _cache_set("spot_all", "a_share", rows, TTL_SPOT)
     _save_spot_disk(rows)
     return rows, meta
 
@@ -531,7 +570,7 @@ def _load_index_spot_miss() -> tuple[dict[str, dict], dict]:
         logger.warning("index_zh_spot_em 不可用（%s），回退新浪指数", exc)
         fallback = _sina_index_rows()
         if fallback:
-            _cache_set("index_spot", "important", fallback)
+            _cache_set("index_spot", "important", fallback, TTL_INDEX)
             return fallback, _fresh_meta("akshare:index_zh_spot_sina")
         stale = _cache_stale("index_spot", "important")
         if stale is None:
@@ -540,7 +579,7 @@ def _load_index_spot_miss() -> tuple[dict[str, dict], dict]:
         age = get_mx_timed_cache().get_stale_age(_cache_key("index_spot", "important"))
         return stale, _stale_meta(age, "akshare:stale_index_snapshot")
 
-    _cache_set("index_spot", "important", mapping)
+    _cache_set("index_spot", "important", mapping, TTL_INDEX)
     return mapping, _fresh_meta("akshare:index_zh_spot_em")
 
 
@@ -616,7 +655,7 @@ def stock_financial_latest(code: str) -> dict:
             )
 
         payload = {"period": period, "metrics": metrics}
-        _cache_set("financial", target, payload)
+        _cache_set("financial", target, payload, TTL_FINANCIAL)
         return payload
 
     return _cached_single_flight("financial", target, TTL_FINANCIAL, miss)
@@ -650,7 +689,7 @@ def stock_profile(code: str) -> dict:
             raise AkshareError(
                 f"未获取到 {target} 的公司概况", kind="not_found", source="stock_individual_info_em"
             )
-        _cache_set("profile", target, profile)
+        _cache_set("profile", target, profile, TTL_PROFILE)
         return profile
 
     return _cached_single_flight("profile", target, TTL_PROFILE, miss)
@@ -711,7 +750,7 @@ def stock_holders(code: str) -> list[dict]:
                 continue
             rows = _records(df)
             if rows:
-                _cache_set("holders", target, rows)
+                _cache_set("holders", target, rows, TTL_HOLDERS)
                 return rows
 
         if last_error is not None:
@@ -756,7 +795,7 @@ def sector_row(name: str) -> dict:
                 source="stock_board_industry_name_em",
             )
         cached = rows
-        _cache_set("sector_all", "industry", rows)
+        _cache_set("sector_all", "industry", rows, TTL_SECTOR)
 
     for row in cached:
         board_name = str(row.get("板块名称") or "").strip()
@@ -782,7 +821,7 @@ def stock_code_list() -> list[dict]:
     rows = _records(df)
     if not rows:
         raise AkshareError("stock_info_a_code_name 返回空数据", kind="parse", source="stock_info_a_code_name")
-    _cache_set("code_list", "a_share", rows)
+    _cache_set("code_list", "a_share", rows, TTL_CODE_LIST)
     return rows
 
 
@@ -813,21 +852,32 @@ def _num(value: Any) -> Optional[float]:
 
 
 def stock_hist(code: str, start_date: str = "", end_date: str = "", adjust: str = "") -> list[dict]:
-    """个股历史日线（前复权需 adjust="qfq"），1h 缓存。
+    """个股历史日线（前复权需 adjust="qfq"），5min 缓存，返回区间内的全部交易日。
 
     主源是东财 stock_zh_a_hist_em（走 push2，限流最严）；被限流时回退腾讯
     stock_zh_a_hist_tx，两条链路字段不同，统一在 _tx_hist_rows 映射成中文列名。
+
+    缓存按「代码 + 复权口径」只存一份全量历史，不把 start/end 放进 key：调用方的
+    ``days`` 差异由上层切片消化，避免 days=30/60/250 各生成一个 key、各打一次远端。
+    因此本函数忽略 ``start_date``，始终拉取 ``_FULL_HIST_START`` 至今。
     """
     target = (code or "").strip()
     if not target:
         raise AkshareError("股票代码不能为空", kind="not_found", source="stock_zh_a_hist_em")
-    start = (start_date or "19900101").replace("-", "")
+    start = _FULL_HIST_START
     end = (end_date or date.today().strftime("%Y%m%d")).replace("-", "")
-    cache_key = f"{target}:{start}:{end}:{adjust}"
+    cache_key = f"{target}:{adjust or 'none'}"
 
-    cached = _cache_get("hist", cache_key, TTL_HIST)
+    cached = _cache_get("hist", cache_key, TTL_HIST_STOCK)
     if cached is not None:
         return cached
+
+    # 缓存过期后做增量：以过期快照的最后一个交易日为起点重拉（含该日，覆盖盘中变动），
+    # 避免每 5 分钟重拉数千行。快照不存在（首次 / 进程重启且 Redis 已过期）时退回全量。
+    base = _cache_stale("hist", cache_key) or []
+    last_day = str(base[-1].get("日期") or "").replace("-", "") if base else ""
+    if last_day:
+        start = last_day
 
     import akshare as ak
 
@@ -861,7 +911,8 @@ def stock_hist(code: str, start_date: str = "", end_date: str = "", adjust: str 
                 source="stock_zh_a_hist_tx",
             ) from exc
 
-    _cache_set("hist", cache_key, rows)
+    rows = _merge_series(base, rows, "日期")
+    _cache_set("hist", cache_key, rows, TTL_HIST_STOCK)
     return rows
 
 
@@ -878,7 +929,7 @@ def stock_news(code: str) -> list[dict]:
     import akshare as ak
 
     rows = _records(_call("default", "stock_news_em", ak.stock_news_em, symbol=target, retries=1))
-    _cache_set("news", target, rows)
+    _cache_set("news", target, rows, TTL_NEWS)
     return rows
 
 
@@ -908,7 +959,7 @@ def stock_notices(code: str, days: int = 365) -> list[dict]:
             retries=0,
         )
     )
-    _cache_set("notice", f"{target}:{days}", rows)
+    _cache_set("notice", f"{target}:{days}", rows, TTL_NOTICE)
     return rows
 
 
@@ -933,7 +984,7 @@ def stock_research(code: str) -> list[dict]:
             retries=0,
         )
     )
-    _cache_set("research", target, rows)
+    _cache_set("research", target, rows, TTL_RESEARCH)
     return rows
 
 
@@ -948,7 +999,7 @@ def market_news() -> list[dict]:
     rows = _records(_call("default", "stock_news_main_cx", ak.stock_news_main_cx, retries=0))
     if not rows:
         raise AkshareError("stock_news_main_cx 未返回新闻", kind="not_found", source="stock_news_main_cx")
-    _cache_set("market_news", "cx", rows)
+    _cache_set("market_news", "cx", rows, TTL_NEWS)
     return rows
 
 
@@ -975,7 +1026,7 @@ def industry_cons(name: str) -> list[dict]:
     )
     if not rows:
         raise AkshareError(f"未找到板块 {label} 的成分股", kind="not_found", source="stock_board_industry_cons_em")
-    _cache_set("industry_cons", label, rows)
+    _cache_set("industry_cons", label, rows, TTL_CONS)
     return rows
 
 
@@ -994,7 +1045,7 @@ def index_cons(symbol: str) -> list[dict]:
     rows = _records(_call("default", "index_stock_cons", ak.index_stock_cons, symbol=target, retries=0))
     if not rows:
         raise AkshareError(f"未找到指数 {target} 的成分股", kind="not_found", source="index_stock_cons")
-    _cache_set("index_cons", target, rows)
+    _cache_set("index_cons", target, rows, TTL_CONS)
     return rows
 
 
@@ -1022,7 +1073,7 @@ def fund_nav(code: str, indicator: str = "单位净值走势") -> list[dict]:
     )
     if not rows:
         raise AkshareError(f"未获取到基金 {target} 的净值", kind="not_found", source="fund_open_fund_info_em")
-    _cache_set("fund_nav", f"{target}:{indicator}", rows)
+    _cache_set("fund_nav", f"{target}:{indicator}", rows, TTL_FUND)
     return rows
 
 
@@ -1090,7 +1141,7 @@ def index_valuation(name: str) -> dict:
          "pb_median": _num(latest_pb.get("市净率中位数")),
          "pb_equal_weight": _num(latest_pb.get("等权市净率")),
     }
-    _cache_set("index_valuation", symbol, payload)
+    _cache_set("index_valuation", symbol, payload, 3600.0)
     return payload
 
 
@@ -1139,7 +1190,7 @@ def index_cons_weight(symbol: str, top: int = 20) -> dict:
          "total_weight": round(sum(item["weight"] or 0.0 for item in parsed), 2),
          "items": parsed[: max(1, min(int(top or 20), 50))],
     }
-    _cache_set("index_cons_weight", target, payload)
+    _cache_set("index_cons_weight", target, payload, TTL_CONS)
     return payload
 
 
@@ -1154,7 +1205,7 @@ def board_summary() -> list[dict]:
     rows = _records(_call("default", "stock_board_industry_summary_ths", ak.stock_board_industry_summary_ths, retries=0))
     if not rows:
          raise AkshareError("未获取到板块汇总", kind="not_found", source="stock_board_industry_summary_ths")
-    _cache_set("board_summary", "ths", rows)
+    _cache_set("board_summary", "ths", rows, TTL_NEWS)
     return rows
 
 
@@ -1190,8 +1241,8 @@ def market_breadth_with_meta() -> tuple[dict, dict]:
     }, meta
 
 
-# 分钟线缓存 TTL
-TTL_MIN = 600.0
+# 分钟线缓存 TTL：分时图刷新频率最高，2 分钟兼顾实时性与请求量
+TTL_MIN = 120.0
 
 # 宏观数据 TTL：统计局按月/季发布，24h 足够
 TTL_MACRO = 24 * 3600.0
@@ -1333,6 +1384,33 @@ def stock_hist_min(code: str, period: str = "1", adjust: str = "", days: int = 1
 
     end = date.today()
     start = end.fromordinal(end.toordinal() - max(1, days))
+    # 过期后增量：从快照最后一根 K 线的时间开始重拉（含该根，覆盖盘中变动）。
+    # 增量失败或返回空时静默退回全量，不让优化路径影响可用性。
+    base = _cache_stale("hist_min", cache_key) or []
+    last_time = str(base[-1].get("时间") or "") if base else ""
+    if last_time:
+        try:
+            tail = _records(
+                _call(
+                    "push2",
+                    "stock_zh_a_hist_min_em",
+                    ak.stock_zh_a_hist_min_em,
+                    symbol=target,
+                    start_date=last_time,
+                    end_date=f"{end.strftime('%Y-%m-%d')} 15:30:00",
+                    period=period,
+                    adjust=adjust,
+                    retries=0,
+                )
+            )
+            if tail:
+                rows = _merge_series(base, tail, "时间")
+                _cache_set("hist_min", cache_key, rows, TTL_MIN)
+                return rows
+            logger.debug("%s 分钟线增量为空，退回全量", target)
+        except AkshareError as exc:
+            logger.debug("%s 分钟线增量失败（%s），退回全量", target, exc)
+
     try:
         rows = _records(
             _call(
@@ -1365,7 +1443,7 @@ def stock_hist_min(code: str, period: str = "1", adjust: str = "", days: int = 1
                 source="stock_intraday_sina",
             ) from exc
 
-    _cache_set("hist_min", cache_key, rows)
+    _cache_set("hist_min", cache_key, rows, TTL_MIN)
     return rows
 
 
@@ -1658,7 +1736,7 @@ def index_daily(name: str, days: int = 30) -> list[dict]:
         rows = [row for row in rows if row["日期"]]
         if not rows:
             raise AkshareError(f"{name} 日线返回空数据", kind="parse", source="index_zh_daily_sina")
-        _cache_set("index_daily", symbol, rows)
+        _cache_set("index_daily", symbol, rows, TTL_HIST)
     return rows[-max(1, days) :]
 
 
@@ -1702,7 +1780,7 @@ def index_minute(name: str, period: str = "1", days: int = 1) -> list[dict]:
             raise AkshareError(
                 f"{name} 分钟线返回空数据", kind="parse", source="stock_zh_a_hist_min_sina"
             )
-        _cache_set("index_min", cache_key, rows)
+        _cache_set("index_min", cache_key, rows, TTL_MIN)
     bars_per_day = max(1, 240 // int(period))
     return rows[-bars_per_day * max(1, days) :]
 # =============================================================================

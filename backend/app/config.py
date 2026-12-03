@@ -142,8 +142,13 @@ class Settings:
         return _EXTERNAL_DIR / "data"
 
     # =========================================================================
-    # Redis 配置
+    # 缓存配置（L2 = Redis，memory 表示只用进程内 L1）
     # =========================================================================
+    CACHE_BACKEND: str = os.getenv("CACHE_BACKEND", "memory").strip().lower()
+    CACHE_KEY_PREFIX: str = os.getenv("CACHE_KEY_PREFIX", "stocksage")
+    CACHE_LOCK_TTL: int = int(os.getenv("CACHE_LOCK_TTL", "15"))
+    CACHE_COMPRESS_THRESHOLD: int = int(os.getenv("CACHE_COMPRESS_THRESHOLD", "65536"))
+
     REDIS_HOST: str = os.getenv("REDIS_HOST", "localhost")
     REDIS_PORT: int = int(os.getenv("REDIS_PORT", "6379"))
     REDIS_DB: int = int(os.getenv("REDIS_DB", "0"))

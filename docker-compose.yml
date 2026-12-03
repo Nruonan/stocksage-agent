@@ -26,6 +26,32 @@ services:
     restart: unless-stopped
 
   # =========================================================================
+  # Redis — 日K / 分时线二级缓存（L2）
+  # 只做缓存，不持久化：重启后由 akshare 重新拉取，避免磁盘与内存双重维护。
+  # =========================================================================
+  redis:
+    image: redis:7-alpine
+    container_name: stock-analyzer-redis
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # =========================================================================
   # 后端服务 — FastAPI
   # =========================================================================
   backend:
@@ -38,9 +64,15 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
       - PYTHONUNBUFFERED=1
       - DATABASE_URL=postgresql+asyncpg://stocksage:stocksage@postgres:5432/stocksage
+      - CACHE_BACKEND=redis
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_DB=0
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/system/health')"]
