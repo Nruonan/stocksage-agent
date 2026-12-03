@@ -208,20 +208,26 @@ def deep_research_stream(
     answer_parts: list[str] = []
     llm_ok = True
     try:
-        llm = create_chat_model()
+        # 推理模型（deepseek-r 系/qwen-thinking 等）会在 reasoning_content 里消耗大量 token，
+        # 4096 上限可能被思考链全部吃掉（finish_reason=length，content 为空）。
+        # 深度报告篇幅长，显式给足生成额度；LLM_TIMEOUT 兜底时限由 factory 保证 ≥180s。
+        llm = create_chat_model(max_tokens=16384, temperature=0.4)
         for chunk in llm.stream(prompt):
             text = chunk.content or ""
             if not text:
                 continue
             answer_parts.append(text)
             yield {"type": "delta", "content": text}
+        if not answer_parts:
+            # 模型正常返回但正文为空（典型：max_tokens 被 reasoning 耗尽 finish_reason=length）
+            raise RuntimeError("模型未输出任何正文（可能为推理模型思考超限或上游返回为空）")
     except Exception as exc:
         llm_ok = False
-        # LLM 异常 → 回落结构化摘要（不静默失败，也不让整轮报废）
+        # LLM 异常/空回复 → 回落结构化摘要（不静默失败，也不让整轮报废）
         fallback = _structured_fallback(score_card, targets, risk, verdicts, conflicts, challenges)
         yield {"type": "delta", "content": fallback}
         answer_parts.append(fallback)
-        yield {"type": "status", "stage": "deep_degraded", "content": f"综合写手模型调用失败，已降级为结构化摘要: {exc}\n"}
+        yield {"type": "status", "stage": "deep_degraded", "content": f"综合写手模型输出为空或调用失败，已降级为结构化摘要: {exc}\n"}
 
     answer = "".join(answer_parts)
     final = enforce_risk_gate(answer, risk)

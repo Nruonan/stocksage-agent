@@ -522,6 +522,18 @@ async function sendMessage() {
         traceExpanded: false,
         evidence: evidenceSnapshot,
       })
+    } else if (traceBlocks.value.length || currentEvidence.value.length) {
+      // 整轮没有任何正文（如模型空回复）但过程有产出：把 trace/evidence 落成消息，
+      // 避免「看起来什么都没发生、会话消息也没了」
+      const traceSnapshot = traceBlocks.value.length ? [...traceBlocks.value] : null
+      const evidenceSnapshot = currentEvidence.value.length ? [...currentEvidence.value] : null
+      messages.value.push({
+        role: 'assistant',
+        content: '（本轮没有生成正文内容，以下是执行过程记录。）',
+        trace: traceSnapshot,
+        traceExpanded: true,
+        evidence: evidenceSnapshot,
+      })
     }
   } catch (e) {
     // 中断/断连时保留已经流出的内容，避免用户看着答案凭空消失
@@ -532,6 +544,13 @@ async function sendMessage() {
         content: `${partial}\n\n（回答中断，未完整结束）`,
         trace: null,
         traceExpanded: false,
+      })
+    } else if (traceBlocks.value.length) {
+      messages.value.push({
+        role: 'assistant',
+        content: '（回答中断，未生成正文；以下为执行过程记录。）',
+        trace: [...traceBlocks.value],
+        traceExpanded: true,
       })
     }
     ElMessage.error('对话失败: ' + (e.message || '未知错误'))

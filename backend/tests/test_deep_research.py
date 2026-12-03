@@ -198,7 +198,7 @@ def _patch_pipeline(monkeypatch, results: list[AnalystResult], llm_text: str = "
         def stream(self, prompt):
             yield type("Chunk", (), {"content": llm_text})()
 
-    monkeypatch.setattr(orch, "create_chat_model", lambda: _FakeLLM())
+    monkeypatch.setattr(orch, "create_chat_model", lambda **kwargs: _FakeLLM())
     return orch
 
 
