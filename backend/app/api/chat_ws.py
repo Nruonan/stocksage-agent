@@ -157,7 +157,21 @@ async def _run_generation(
             stock_code=payload.get("stock_code") or "",
             stock_name=payload.get("stock_name") or "",
         )
-        if mode == "analysis":
+        if mode == "deep":
+            # 深通道（多智能体深度研究）：显式触发，horizon/style/deadline 由前端下发
+            gen = iter(
+                chat_service.iter_deep_research_stream_events(
+                    message=kwargs["message"],
+                    stock_code=kwargs["stock_code"],
+                    stock_name=kwargs["stock_name"],
+                    user_id=user_id,
+                    session_id=kwargs["session_id"],
+                    horizon=payload.get("horizon") or "mid",
+                    style=payload.get("style") or "稳健",
+                    deadline_seconds=payload.get("deadline_seconds") or 180,
+                )
+            )
+        elif mode == "analysis":
             gen = iter(chat_service.iter_chat_stream_events(**kwargs))
         else:
             gen = iter(chat_service.iter_general_chat_stream_events(**kwargs))

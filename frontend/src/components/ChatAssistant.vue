@@ -132,6 +132,22 @@
           </div>
           <el-tooltip
             v-if="props.context === 'general'"
+            :content="deepResearchEnabled ? '关闭深度研究（约 1~3 分钟，多智能体并行分析）' : '开启深度研究（约 1~3 分钟，多智能体并行分析，仅个股可用）'"
+            placement="top"
+          >
+            <button
+              class="tool-chip"
+              :class="{ 'is-on': deepResearchEnabled }"
+              type="button"
+              :disabled="isStreaming || !stockCodeAvailable"
+              @click="deepResearchEnabled = !deepResearchEnabled"
+            >
+              <el-icon><DataAnalysis /></el-icon>
+              <span>深度研究</span>
+            </button>
+          </el-tooltip>
+          <el-tooltip
+            v-if="props.context === 'general'"
             :content="buffettToolEnabled ? '关闭巴菲特工具' : '启用巴菲特工具'"
             placement="top"
           >
@@ -173,6 +189,7 @@ import {
   ArrowDown,
   ChatDotRound,
   Connection,
+  DataAnalysis,
   Delete,
   MagicStick,
   Plus,
@@ -233,6 +250,10 @@ function applySessionId(id) {
 
 const sessionId = ref(readStoredSessionId())
 const buffettToolEnabled = ref(false)
+// 深度研究开关：仅个股上下文可用（无标的代码时置灰），显式触发走深通道
+const deepResearchEnabled = ref(false)
+const stockCodeAvailable = computed(() => Boolean((props.stockCode || '').trim()))
+const deepModeActive = computed(() => deepResearchEnabled.value && stockCodeAvailable.value)
 const selectedTools = computed(() =>
   props.context === 'general' && buffettToolEnabled.value ? ['buffett'] : []
 )
@@ -341,7 +362,7 @@ async function sendMessage() {
     await chatChannel.send({
       id: currentMsgId.value,
       content: text,
-      mode: props.context === 'general' ? 'general' : 'analysis',
+      mode: deepModeActive.value ? 'deep' : (props.context === 'general' ? 'general' : 'analysis'),
       stock_code: props.stockCode,
       stock_name: props.stockName,
       selected_tools: selectedTools.value,
@@ -464,6 +485,26 @@ function startNewChat() {
   seedGreeting()
 }
 
+// 深通道 trace 分组图标（stage → 标签），与 docs/deep-research-multi-agent-design.md 第七节对应
+const TRACE_STAGE_TAGS = {
+  agent: '🧩 分析师',
+  review: '🛡 红队',
+  arbitration: '⚖ 仲裁',
+  evidence: '📚 证据',
+}
+
+function appendTraceEvent(event) {
+  const title = (event.title || '过程记录').trim()
+  const content = (event.content || '').trim()
+  if (!content) return
+  const stageTag = TRACE_STAGE_TAGS[event.stage]
+  traceBlocks.value.push({
+    stage: event.stage || '',
+    title: stageTag ? `${stageTag}｜${title}` : title,
+    content,
+  })
+}
+
 function loadSessionFromHistory(payload) {
   const session = payload?.session || {}
   const sessionMessages = Array.isArray(payload?.messages) ? payload.messages : []
@@ -481,13 +522,6 @@ function loadSessionFromHistory(payload) {
     seedGreeting()
   }
   scrollToBottom()
-}
-
-function appendTraceEvent(event) {
-  const title = (event.title || '过程记录').trim()
-  const content = (event.content || '').trim()
-  if (!content) return
-  traceBlocks.value.push({ stage: event.stage || '', title, content })
 }
 
 function scrollToBottom() {

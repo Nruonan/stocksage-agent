@@ -6,6 +6,7 @@ finally 中落助手消息与分析历史（异常/取消时保留已生成的�
 """
 
 import logging
+import re
 import threading
 from typing import Any, Iterator, List
 
@@ -168,6 +169,116 @@ def iter_general_chat_stream_events(
         session_id=session_id,
         general_chat=True,
     )
+
+
+def iter_deep_research_stream_events(
+    message: str,
+    stock_code: str = "",
+    stock_name: str = "",
+    history: List[Any] | None = None,
+    user_id: str = "default",
+    session_id: int | None = None,
+    horizon: str = "mid",
+    style: str = "稳健",
+    deadline_seconds: int = 180,
+) -> Iterator[dict]:
+    """深通道（多智能体深度研究）事件流。
+
+    与快通道共用会话创建/落库/会话锁逻辑，生成段换成 deep_research 编排器；
+    history 不注入编排器——深通道每次都是独立命题，评分与结论只由当轮证据决定。
+    """
+    from agents.agent_system import get_agent_system
+
+    code = (stock_code or "").strip()
+    name = (stock_name or "").strip()
+    if not code and message:
+        # 允许直接在消息里给 6 位代码（如「600519 深度分析」）
+        match = re.search(r"(?<!\d)([03456]\d{5})(?!\d)", message)
+        if match:
+            code = match.group(1)
+
+    session_result = history_service.run_async_history_call(
+        record_service.get_or_create_conversation_session(
+            user_id=user_id,
+            stock_code=code or None,
+            stock_name=name or None,
+            title_seed=message,
+            session_id=session_id,
+        )
+    )
+    active_session_id = None
+    if session_result.get("success"):
+        active_session_id = session_result["session"]["id"]
+        yield {
+            "type": "meta",
+            "session_id": active_session_id,
+            "stock_code": code,
+            "stock_name": name,
+        }
+    else:
+        logger.warning("创建对话会话失败: user=%s error=%s", user_id, session_result.get("error"))
+
+    session_lock = None
+    if active_session_id is not None:
+        session_lock = _acquire_session_lock(active_session_id)
+        if session_lock is None:
+            yield {
+                "type": "error",
+                "content": "当前会话正在生成回答，请稍候再试",
+                "message": "当前会话正在生成回答，请稍候再试",
+            }
+            return
+
+    assistant_parts: list[str] = []
+    try:
+        if active_session_id is not None:
+            save_user_result = history_service.run_async_history_call(
+                record_service.save_conversation_message(
+                    session_id=active_session_id,
+                    user_id=user_id,
+                    role="user",
+                    content=message,
+                    stock_code=code or None,
+                    stock_name=name or None,
+                )
+            )
+            if not save_user_result.get("success"):
+                logger.warning(
+                    "保存用户对话消息失败: session=%s error=%s",
+                    active_session_id,
+                    save_user_result.get("error"),
+                )
+
+        question = message
+        if code and not message.strip():
+            question = f"深度分析 {name or code}"
+        stream = get_agent_system().deep_research_stream(
+            code=code,
+            question=question,
+            user_id=user_id,
+            horizon=horizon,
+            style=style,
+            deadline_seconds=deadline_seconds,
+        )
+        for event in stream:
+            if isinstance(event, dict) and event.get("type") == "delta":
+                assistant_parts.append(event.get("content") or "")
+            yield event
+    finally:
+        try:
+            _persist_turn(
+                user_id=user_id,
+                session_id=active_session_id,
+                message=message,
+                stock_code=code,
+                stock_name=name,
+                assistant_parts=assistant_parts,
+                summary_parts=[],
+            )
+        except Exception as exc:
+            logger.warning("保存本轮对话失败: session=%s error=%s", active_session_id, exc)
+        if session_lock is not None:
+            _release_session_lock(session_lock)
 
 
 def _build_merged_history(
