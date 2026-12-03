@@ -5,7 +5,7 @@
 回退路径：配置了 MX_APIKEY 且本地条件无法解析时，调用妙想 mx-xuangu 自然语言选股。
 
 akShare 快照只含行情与估值字段（价格/涨跌幅/成交额/换手率/量比/PE/PB/市值等），
-不含 ROE、净利润增速等财务报表指标，因此这两类条件不在支持范围内。
+ ROE、净利润增速等财务条件通过 akshare 财务摘要按代码逐票过滤（见 _screen_financial_filters）。
 """
 
 from __future__ import annotations
@@ -96,7 +96,17 @@ _OP_ALIASES = {
     "<=": "<=",
 }
 
-_UNIT_SCALE = {"亿": 1e8, "万": 1e4, "％": 1.0, "%": 1.0}
+
+# 财务条件（快照没有的 ROE / 净利润增速类）：关键词候选 -> (财务摘要指标名, 归一化方式)
+# growth 归一化：akshare 财务摘要里增长率为小数（0.05=5%），统一 ×100 变百分数，便于与「大于15%」这类条件比较
+_FINANCIAL_CONDITION_SPECS = (
+    (("ROE", "roe", "净资产收益率"), ("净资产收益率(ROE)", "percent")),
+    (("净利润增速", "净利润增长率", "归母净利润增长率", "利润增速"), ("归属母公司净利润增长率", "growth")),
+    (("营收增速", "营收增长率", "收入增速", "营业总收入增长率"), ("营业总收入增长率", "growth")),
+)
+
+# 财务过滤一次最多核查的候选股数量（按行情条件预筛后的前 N 只），避免逐票拉财务摘要拖垮请求
+_FINANCIAL_CHECK_LIMIT = 200
 
 # 指数成分股别名 -> akshare 指数代码
 _INDEX_ALIASES = {
@@ -370,13 +380,91 @@ def _parse_filters(query: str) -> tuple[list, list]:
     return filters, unknown
 
 
+def _parse_financial_filters(query: str) -> list:
+    """解析 ROE / 净利润增速 / 营收增速类财务条件（快照没有，需逐票查财务摘要）。
+
+    返回 [(指标名, op, 阈值(百分数), 描述)]；阈值统一按百分数口径（ROE 15、增速 10）。
+    """
+    filters: list = []
+    lowered = query or ""
+    for keywords, (metric, normalize) in _FINANCIAL_CONDITION_SPECS:
+        for keyword in keywords:
+            pattern = (
+                re.escape(keyword)
+                + r"[^0-9\-]{0,6}"
+                + _OP_PATTERN
+                + r"\s*(-?\d+(?:\.\d+)?)\s*(％|%)?"
+            )
+            for match in re.finditer(pattern, lowered):
+                op = _OP_ALIASES.get(match.group(1))
+                if op is None:
+                    continue
+                threshold = float(match.group(2))
+                # 同指标同操作符同阈值只保留一条（「净利润增速」与「利润增速」会重叠命中）
+                entry = (metric, op, threshold, f"{keyword} {match.group(1)} {match.group(2)}%")
+                if any(e[0] == metric and e[1] == op and e[2] == threshold for e in filters):
+                    continue
+                filters.append(entry)
+    return filters
+ 
+ 
+def _financial_value(code: str, metric: str) -> Optional[float]:
+     """取单只股票某财务指标的百分数值；无数据/解析失败给 None。"""
+     try:
+         payload = akshare_service.stock_financial_latest(code)
+     except akshare_service.AkshareError:
+         return None
+     raw = (payload.get("metrics") or {}).get(metric)
+     if raw is None:
+         return None
+     value = _parse_quantity(raw)
+     if value is None:
+         return None
+     # 增长率在摘要里是小数（0.05），ROE 等比率是百分数（15.2）：按量级归一到百分数
+     if value <= 1.5:
+         value *= 100
+     return value
+ 
+ 
+def _apply_financial_filters(rows: list, filters: list) -> tuple[list, list]:
+    """对候选股逐票核查财务条件（线程池并发，最多 _FINANCIAL_CHECK_LIMIT 只）。
+ 
+    返回 (通过筛选的行, 附加的 conditions 描述)；候选超出上限时只核查前 N 只并明示截断。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+ 
+    candidates = rows[:_FINANCIAL_CHECK_LIMIT]
+    codes = [str(row.get("代码") or "").strip() for row in candidates]
+    metric_names = sorted({f[0] for f in filters})
+ 
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        values = dict(zip(codes, pool.map(lambda c: {m: _financial_value(c, m) for m in metric_names}, codes)))
+ 
+    kept = []
+    for row, code in zip(candidates, codes):
+        metrics = values.get(code) or {}
+        ok = True
+        for metric, op, threshold, _describe in filters:
+            value = metrics.get(metric)
+            if value is None or not _compare(value, op, threshold):
+                ok = False
+                break
+        if ok:
+            row = dict(row)
+            for metric in metric_names:
+                value = metrics.get(metric)
+                if value is not None:
+                    row[metric] = round(value, 2)
+            kept.append(row)
+    return kept, candidates[len(candidates):]
+
+
 def _fmt_threshold(value: float) -> str:
     if value >= 1e8:
         return f"{value / 1e8:g}亿"
     if value >= 1e4:
         return f"{value / 1e4:g}万"
     return f"{value:g}"
-
 
 def _filter_rows(rows: list, column: str, op: str, threshold: float) -> list:
     hits = []
@@ -409,16 +497,18 @@ def _attach_quotes(rows: list) -> list:
 
 
 def _screen_with_akshare(query: str) -> dict:
-    """本地选股：全市场快照（120s 缓存）+ 条件过滤。"""
+    """本地选股：全市场快照（120s 缓存）+ 条件过滤 + 财务条件逐票核查。"""
     universe_rows, universe_desc, universe_errors = _parse_universe(query)
     unknown_filters = list(universe_errors)
     filters, extra_unknown = _parse_filters(query)
     unknown_filters.extend(extra_unknown)
+    financial_filters = _parse_financial_filters(query)
 
-    if not filters and not universe_rows:
+    if not filters and not universe_rows and not financial_filters:
         raise akshare_service.AkshareError(
             "未能识别选股条件，支持：涨跌幅/最新价/成交额/换手率/量比/振幅/市盈率/市净率/总市值/流通市值"
-            "（示例：市盈率小于20、涨幅大于2%、成交额大于10亿、股价在10元到20元之间、白酒板块、沪深300成分股）",
+            "/ROE/净利润增速/营收增速"
+            "（示例：市盈率小于20、涨幅大于2%、成交额大于10亿、股价在10元到20元之间、白酒板块、沪深300成分股、ROE大于15%）",
             kind="not_found",
             source="akshare:screener",
         )
@@ -436,6 +526,14 @@ def _screen_with_akshare(query: str) -> dict:
             )
         rows = _filter_rows(rows, column, op, threshold)
         conditions.append({"describe": describe, "stock_count": len(rows)})
+
+    # 财务条件在行情条件过滤之后执行：先用快照缩圈，再对候选逐票查财务摘要（有并发与上限）
+    truncated = 0
+    if financial_filters:
+        rows, overflow = _apply_financial_filters(rows, financial_filters)
+        truncated = len(overflow)
+        for _metric, _op, _threshold, describe in financial_filters:
+            conditions.append({"describe": describe, "stock_count": len(rows)})
 
     payload = {
         "success": True,
@@ -455,10 +553,11 @@ def _screen_with_akshare(query: str) -> dict:
             "fetched_at": akshare_service.now_text(),
         },
     }
+    if truncated:
+        payload["financial_check_truncated"] = truncated
     if unknown_filters:
         payload["unrecognized"] = unknown_filters
     return payload
-
 
 def _meta_block(*, from_cache: bool, quota_exhausted: bool, channel: str) -> dict:
     m = {
@@ -671,8 +770,18 @@ def get_available_conditions() -> dict:
                     "科创50成分股",
                 ],
             },
-        ],
-        "limitations": [
-            "ROE、净利润增长率、股息率等财务报表指标不在快照中，暂不支持；可先选股再查财务",
-        ],
+             {
+                 "name": "财务指标",
+                 "description": "ROE / 净利润增速 / 营收增速条件（逐票查最新财报，候选过多时只核查前 200 只）",
+                 "examples": [
+                     "ROE大于15%",
+                     "净资产收益率大于10%",
+                     "净利润增速大于20%",
+                     "营收增速大于10% 市盈率小于30",
+                 ],
+             },
+         ],
+         "limitations": [
+             "股息率、经营现金流等指标暂不支持；财务条件按最新报告期核查",
+         ],
     }

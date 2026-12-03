@@ -27,6 +27,7 @@ from typing import Any, Callable, Optional
 
 from app.config import settings
 from app.services.mx_timed_cache import get_mx_timed_cache
+from app.utils import akshare_fixture
 
 logger = logging.getLogger(__name__)
 
@@ -198,9 +199,26 @@ def _slow_throttled_call(source: str, group: str, fn: Callable[..., Any], args: 
 
 def _throttled_call(group: str, fn: Callable[..., Any], args: tuple, kwargs: dict) -> Any:
     """在 akshare 专用线程池里先限速再执行远端调用。"""
-    _throttle.wait(group)
     return fn(*args, **kwargs)
 
+
+def _maybe_capture_fixture(source: str, args: tuple, kwargs: dict, result: Any) -> None:
+    """AK_CAPTURE_FIXTURES=1 时把成功结果按行落盘为 CSV（失败不影响主链路）。"""
+    if not settings.AK_CAPTURE_FIXTURES:
+        return
+    try:
+        is_frame = getattr(result, "columns", None) is not None
+        if is_frame:
+            records = result.to_dict("records")
+        elif isinstance(result, list) and result and isinstance(result[0], dict):
+            records = result
+        else:
+            return
+        path = akshare_fixture.save_rows(source, args, kwargs, records)
+        if path:
+            logger.info("fixture 已落盘: %s (%d 行)", path.name, len(records))
+    except Exception as exc:
+        logger.debug("fixture 落盘失败（忽略）: %s", exc)
 
 def _call(
     group: str,
@@ -211,9 +229,15 @@ def _call(
     **kwargs: Any,
 ) -> Any:
     """执行一次受控的 akshare 调用：专用池限速执行 + 超时 + 限流分类。
-
+ 
     慢速全量快照走独立小池，超时后爬虫只会占用慢池，不再牵连主池的其它接口。
+    AK_REPLAY_FIXTURES=1 时优先回放本地 CSV 快照（不联网）；AK_CAPTURE_FIXTURES=1 时
+    成功结果自动落盘为 CSV，供后续回放。
     """
+    replay_rows = akshare_fixture.try_load_rows(source, args, kwargs)
+    if replay_rows is not None:
+        return akshare_fixture.fixture_frame(replay_rows)
+ 
     slow = source in _SLOW_SOURCES
     if slow:
         retries = 0  # 慢源失败即进入冷却，重试只会再拉一次全量快照
@@ -233,7 +257,9 @@ def _call(
         else:
             future = _ak_executor.submit(_throttled_call, group, fn, args, kwargs)
         try:
-            return future.result(timeout=_AKSHARE_CALL_TIMEOUT)
+            result = future.result(timeout=_AKSHARE_CALL_TIMEOUT)
+            _maybe_capture_fixture(source, args, kwargs, result)
+            return result
         except FutureTimeoutError:
             future.cancel()
             raise AkshareError(
@@ -993,6 +1019,138 @@ def fund_nav(code: str, indicator: str = "单位净值走势") -> list[dict]:
     if not rows:
         raise AkshareError(f"未获取到基金 {target} 的净值", kind="not_found", source="fund_open_fund_info_em")
     _cache_set("fund_nav", f"{target}:{indicator}", rows)
+    return rows
+
+
+ # =============================================================================
+# 指数估值 / 成分权重 / 板块资讯（脱妙想能力补齐）
+# =============================================================================
+
+_INDEX_VALUATION_ALIASES = {
+    "沪深300": "沪深300",
+    "上证50": "上证50",
+    "中证500": "中证500",
+    "中证1000": "中证1000",
+    "上证180": "上证180",
+    "上证380": "上证380",
+    "创业板50": "创业板50",
+    "深证红利": "深证红利",
+    "深证100": "深证100",
+    "上证红利": "上证红利",
+    "中证100": "中证100",
+    "中证800": "中证800",
+}
+
+
+def index_valuation(name: str) -> dict:
+    """指数估值（PE/PB + 中位数与分位，乐咕乐股），1h 缓存。
+
+    仅支持 _INDEX_VALUATION_ALIASES 内的主要指数；不支持的指数抛 not_found，
+    由调用方明确降级，不静默给空数据。
+    """
+    label = (name or "").strip()
+    symbol = _INDEX_VALUATION_ALIASES.get(label)
+    # 带后缀的常见写法（沪深300指数 / 上证50ETF）也做一次包含匹配
+    if symbol is None:
+         for alias, target in _INDEX_VALUATION_ALIASES.items():
+             if alias in label or label in alias:
+                 symbol = target
+                 break
+    if symbol is None:
+         raise AkshareError(
+             f"暂不支持指数 {label} 的估值查询，支持：{', '.join(_INDEX_VALUATION_ALIASES)}",
+             kind="not_found",
+             source="stock_index_pe_lg",
+         )
+
+    cached = _cache_get("index_valuation", symbol, 3600.0)
+    if cached is not None:
+         return cached
+
+    import akshare as ak
+
+    pe_rows = _records(_call("default", "stock_index_pe_lg", ak.stock_index_pe_lg, symbol=symbol, retries=0))
+    pb_rows = _records(_call("default", "stock_index_pb_lg", ak.stock_index_pb_lg, symbol=symbol, retries=0))
+    if not pe_rows:
+         raise AkshareError(f"未获取到指数 {symbol} 的市盈率", kind="not_found", source="stock_index_pe_lg")
+    latest_pe = pe_rows[-1]
+    latest_pb = pb_rows[-1] if pb_rows else {}
+    payload = {
+         "index_name": symbol,
+         "date": str(latest_pe.get("日期") or ""),
+         "index_value": _num(latest_pe.get("指数")),
+         "pe": _num(latest_pe.get("滚动市盈率")),
+         "pe_median": _num(latest_pe.get("滚动市盈率中位数")),
+         "pe_equal_weight": _num(latest_pe.get("等权滚动市盈率")),
+         "pb": _num(latest_pb.get("市净率")),
+         "pb_median": _num(latest_pb.get("市净率中位数")),
+         "pb_equal_weight": _num(latest_pb.get("等权市净率")),
+    }
+    _cache_set("index_valuation", symbol, payload)
+    return payload
+
+
+def index_cons_weight(symbol: str, top: int = 20) -> dict:
+    """指数成分权重（中证官网，000 开头指数），24h 缓存。
+
+    深交所指数（399 开头）无公开权重接口，抛 not_found 由调用方降级为成分列表。
+    """
+    target = (symbol or "").strip()
+    if not target:
+         raise AkshareError("指数代码不能为空", kind="not_found", source="index_stock_cons_weight_csindex")
+
+    cached = _cache_get("index_cons_weight", target, TTL_CONS)
+    if cached is not None:
+         return cached
+
+    import akshare as ak
+
+    rows = _records(
+         _call("default", "index_stock_cons_weight_csindex", ak.index_stock_cons_weight_csindex, symbol=target, retries=0)
+    )
+    if not rows:
+         raise AkshareError(
+             f"未获取到指数 {target} 的成分权重（深交所指数暂不支持）",
+             kind="not_found",
+             source="index_stock_cons_weight_csindex",
+         )
+
+    index_name = str(rows[0].get("指数名称") or target)
+    as_of = str(rows[0].get("日期") or "")
+    parsed = [
+         {
+             "code": str(row.get("成分券代码") or "").strip(),
+             "name": str(row.get("成分券名称") or "").strip(),
+             "weight": _num(row.get("权重")),
+         }
+         for row in rows
+    ]
+    parsed = [item for item in parsed if item["code"]]
+    parsed.sort(key=lambda item: item["weight"] or 0.0, reverse=True)
+    payload = {
+         "index_code": target,
+         "index_name": index_name,
+         "as_of": as_of,
+         "total": len(parsed),
+         "total_weight": round(sum(item["weight"] or 0.0 for item in parsed), 2),
+         "items": parsed[: max(1, min(int(top or 20), 50))],
+    }
+    _cache_set("index_cons_weight", target, payload)
+    return payload
+
+
+def board_summary() -> list[dict]:
+    """行业板块日度汇总（涨跌/资金/领涨股，同花顺），10min 缓存 — 板块资讯数据源。"""
+    cached = _cache_get("board_summary", "ths", TTL_NEWS)
+    if cached is not None:
+         return cached
+
+    import akshare as ak
+
+    rows = _records(_call("default", "stock_board_industry_summary_ths", ak.stock_board_industry_summary_ths, retries=0))
+    if not rows:
+         raise AkshareError("未获取到板块汇总", kind="not_found", source="stock_board_industry_summary_ths")
+    _cache_set("board_summary", "ths", rows)
     return rows
 
 

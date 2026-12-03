@@ -49,6 +49,10 @@ data/*
 backend/fixtures/mx_raw/*.json
 !backend/fixtures/mx_raw/.gitkeep
 
+# akshare CSV fixture 快照（本地生成，勿提交）
+backend/fixtures/akshare_csv/*.csv
+!backend/fixtures/akshare_csv/.gitkeep
+
 # ============================================================================
 # 前端
 # ============================================================================

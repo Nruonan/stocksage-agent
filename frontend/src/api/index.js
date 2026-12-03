@@ -66,7 +66,7 @@ api.interceptors.request.use(
   }
 )
 
-// 妙想额度用尽提示（节流，避免同页多次请求刷屏）
+// 数据源限流/降级提示（节流，避免同页多次请求刷屏）
 let _lastMxQuotaWarnAt = 0
 const MX_QUOTA_WARN_COOLDOWN_MS = 60_000
 
@@ -82,7 +82,7 @@ api.interceptors.response.use(
       const now = Date.now()
       if (now - _lastMxQuotaWarnAt >= MX_QUOTA_WARN_COOLDOWN_MS) {
         _lastMxQuotaWarnAt = now
-        ElMessage.warning(body.meta.hint || body.message || '今日妙想调用额度已用尽，当前为缓存数据')
+        ElMessage.warning(body.meta.hint || body.message || '数据源调用受限，当前为缓存数据')
       }
     }
     return body

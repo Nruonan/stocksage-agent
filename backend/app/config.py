@@ -107,6 +107,15 @@ class Settings:
         if _mx_fix
         else (_PROJECT_ROOT / "backend" / "fixtures" / "mx_raw")
     )
+    # akshare DataFrame 级 CSV fixture：AK_CAPTURE_FIXTURES=1 抓取、AK_REPLAY_FIXTURES=1 回放（不联网）
+    AK_CAPTURE_FIXTURES: bool = os.getenv("AK_CAPTURE_FIXTURES", "").lower() in ("1", "true", "yes")
+    AK_REPLAY_FIXTURES: bool = os.getenv("AK_REPLAY_FIXTURES", "").lower() in ("1", "true", "yes")
+    _ak_fix = os.getenv("AK_FIXTURE_DIR")
+    AK_FIXTURE_DIR: Path = (
+        Path(_ak_fix).expanduser().resolve()
+        if _ak_fix
+        else (_PROJECT_ROOT / "backend" / "fixtures" / "akshare_csv")
+    )
     QUALITY_RECORD_ENABLED: bool = os.getenv("QUALITY_RECORD_ENABLED", "true").lower() not in ("0", "false", "no")
 
     # =========================================================================

@@ -2,7 +2,7 @@
 智能股票分析助手 — 行情数据服务层
 
 封装金融数据查询、解析和格式化逻辑，供API路由层调用。
-含妙想 mx_data 计时缓存与额度用尽时的缓存降级。
+ 含妙想 mx_data 计时缓存与兜底通道不可用时的缓存降级（meta.quota_exhausted 为通用降级标记）。
 """
 
 from __future__ import annotations
@@ -855,6 +855,83 @@ def get_market_breadth() -> dict:
     return _finalize(payload, data_type="breadth", identifier="A股")
 
 
+def get_index_valuation(index_name: str) -> dict:
+    """指数估值（PE/PB 与中位数，乐咕乐股；支持沪深300/上证50/中证500 等主要指数）"""
+    try:
+         data = akshare_service.index_valuation(index_name)
+    except akshare_service.AkshareError as exc:
+         return _ak_error(f"{index_name} 指数估值", str(exc))
+ 
+    payload = _ak_payload(
+         f"{index_name} 指数估值（akshare: stock_index_pe_lg / stock_index_pb_lg）",
+         "akshare:index_valuation",
+         ["指数名称", "日期", "指数点位", "滚动市盈率", "滚动市盈率中位数", "等权滚动市盈率", "市净率", "市净率中位数", "等权市净率"],
+         [
+             {
+                 "指数名称": data["index_name"],
+                 "日期": data["date"],
+                 "指数点位": data["index_value"],
+                 "滚动市盈率": data["pe"],
+                 "滚动市盈率中位数": data["pe_median"],
+                 "等权滚动市盈率": data["pe_equal_weight"],
+                 "市净率": data["pb"],
+                 "市净率中位数": data["pb_median"],
+                 "等权市净率": data["pb_equal_weight"],
+             }
+         ],
+         "指数估值",
+    )
+    return _finalize(payload, data_type="index_valuation", identifier=index_name)
+ 
+ 
+def get_index_cons_weight(index_code: str, top: int = 20) -> dict:
+    """指数成分权重（中证官网；000 开头指数支持，399 开头明确报错）"""
+    try:
+         data = akshare_service.index_cons_weight(index_code, top=top)
+    except akshare_service.AkshareError as exc:
+         return _ak_error(f"{index_code} 成分权重", str(exc))
+ 
+    rows = [
+         {"代码": item["code"], "名称": item["name"], "权重%": item["weight"]}
+         for item in data["items"]
+    ]
+    meta_row = {
+         "指数代码": data["index_code"],
+         "指数名称": data["index_name"],
+         "数据日期": data["as_of"],
+         "成分股总数": data["total"],
+         "权重合计%": data["total_weight"],
+    }
+    payload = _ak_payload(
+         f"{index_code} 指数成分权重前 {top}（akshare: index_stock_cons_weight_csindex）",
+         "akshare:index_cons_weight",
+         list(meta_row.keys()),
+         [meta_row],
+         "成分权重（前N）",
+    )
+    payload["tables"].append(
+         {"sheet_name": "权重明细", "fieldnames": ["代码", "名称", "权重%"], "rows": rows}
+    )
+    return _finalize(payload, data_type="index_cons_weight", identifier=index_code)
+ 
+ 
+def get_board_summary() -> dict:
+    """行业板块日度汇总（涨跌/资金/领涨股，同花顺）— 板块资讯数据源"""
+    try:
+         rows = akshare_service.board_summary()
+    except akshare_service.AkshareError as exc:
+         return _ak_error("板块资讯", str(exc))
+ 
+    fields = list(rows[0].keys()) if rows else []
+    payload = _ak_payload(
+         "行业板块日度汇总（akshare: stock_board_industry_summary_ths）",
+         "akshare:board_summary",
+         fields,
+         rows,
+         "板块汇总",
+    )
+    return _finalize(payload, data_type="board_summary", identifier="板块")
+
 def get_industry_components(name: str) -> dict:
     """行业板块成分股"""
     try:
@@ -1002,6 +1079,8 @@ def get_stock_indicators(code: str, days: int = 60) -> dict:
         return _ak_error(f"{target} 技术指标", "未获取到足够的K线用于计算指标")
 
     klines = rows[-len(series):]
+    # 语义信号（金叉/超买/均线多头等）供报告信号速览与 Agent 证据
+    signals = indicator_service.compute_signals(rows, indicator_service.compute_indicators(rows))
     payload = {
         "success": True,
         "query": f"{target} 近 {len(series)} 根技术指标",
@@ -1019,6 +1098,8 @@ def get_stock_indicators(code: str, days: int = 60) -> dict:
             for item in klines
         ],
         "indicators": series,
+        "signals": signals["signals"],
+        "signal_summary": signals["summary"],
         "error": None,
     }
     payload["_mx_meta"] = _mx_result_meta(

@@ -2,7 +2,7 @@
 智能股票分析助手 — 资讯搜索服务层
 
 封装金融资讯搜索、个股舆情分析的数据查询逻辑。
-含 mx-search 计时缓存与额度用尽时的缓存降级。
+ 含 mx-search 计时缓存与兜底通道不可用时的缓存降级（meta.quota_exhausted 为通用降级标记）。
 """
 
 from __future__ import annotations
