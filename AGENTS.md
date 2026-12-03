@@ -26,7 +26,9 @@ frontend/src/           Vue3 + Element Plus + ECharts
   router/               index.js 路由表 + route-loaders.js 分包加载器
 skills/                 东方财富妙想 Skill（第三方脚本 + 参考文档），被 services 与 tools 按路径导入
 backend/fixtures/mx_raw/  妙想原始响应回放样本（本地生成，不入库）
-data/                   运行时数据：stock_cache/ 文件缓存、memory/ 仪表盘快照
+data/                   运行时数据：stock_cache/ 文件缓存、memory/ 仪表盘快照、reports/ 深度报告快照
+outputs/reports/        深度报告 HTML 产物（{code}-{as_of}.html）
+backend/app/templates/report/  深度报告 Jinja2 模板（report.html.j2）
 docs/                   设计与规划文档（架构剖析、路线图、实施方案）
 scripts/build_exe.py    PyInstaller 打包；run_exe.py 一体化运行入口
 ```
@@ -65,6 +67,10 @@ scripts/build_exe.py    PyInstaller 打包；run_exe.py 一体化运行入口
 
 `agents/langchain_runtime/tool_registry.py` 是工具的唯一登记处，每个 `ToolDescriptor` 声明 `capabilities`、`requires_env`、`freshness`、`best_for`、`fallback`、`examples` 等契约字段，运行时会把这些字段拼进提示词供模型选工具。当前登记：`current_time`、`tavily_search`、`mx_search`、`mx_data`、`structured_market_data`、`buffett`。
 
+### 6. 个股深度报告（模板化研报，非 LLM）
+
+`POST /api/v1/report/jobs` → `api/report.py` → `services/report_job_service.py`（并发 2 线程池 + 同股票同日去重）→ `services/report_service.py` 采集 11 章节聚合 ReportSnapshot（落 `data/reports/{code}/{as_of}.json`）→ `services/report_renderer.py` + `templates/report/report.html.j2` 渲染 HTML（落 `outputs/reports/`）。前端 `StockAnalysis.vue` 深度报告 Tab 轮询 `GET /report/jobs/{id}` 进度。评分卡复用 `agents/langchain_runtime/deep_research/scoring.py`（确定性算分，LLM 不参与）。增量刷新：行情类章节按 as_of 当日复用，财务/报表/股东/主营/股权/机构等季度级章节按报告期（quarter_key）复用；新增报告数据入口时加进 `report_service._FETCHERS` 并确认 `_period_of` 能提取报告期。
+
 ## 构建与开发命令
 
 ```powershell
@@ -90,7 +96,7 @@ docker compose up -d                       # 前端 8080 / 后端 8000 / Postgre
 ```
 
 - `agents/tests/test.py` 是需要 yfinance 的手工脚本，不在 pytest 采集范围内，勿放进 `backend/tests/`。
-- 测试基线（现状）：161 passed / 7 failed。已知既有失败分布于 `test_agent_core_runtime.py`（工具注册表选择契约）与 `test_langchain_runtime.py`（structured_market_data 格式化、若干 API 异步调用）——修复前不要把它们误判为本次改动引入的回归。规划器回归集在 `backend/tests/test_planner_regression.py`（用例数据在 `agents/tests/planner_regression_cases.py`，不依赖 LLM）。
+- 测试基线（现状）：210 passed / 3 failed。已知既有失败分布于 `test_agent_core_runtime.py`（工具注册表选择契约）与 `test_langchain_runtime.py`（structured_market_data 格式化 ×2）——修复前不要把它们误判为本次改动引入的回归。规划器回归集在 `backend/tests/test_planner_regression.py`（用例数据在 `agents/tests/planner_regression_cases.py`，不依赖 LLM）。
 
 ## 编码风格与命名约定
 
