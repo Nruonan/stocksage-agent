@@ -1,7 +1,10 @@
 """Evidence normalization for the Agent Core Runtime."""
 
 from __future__ import annotations
+from datetime import datetime, timezone
 
+from agents.langchain_runtime.core.evidence_grading import grade_for_source
+from agents.langchain_runtime.core.slots import slot_for_tool
 from agents.langchain_runtime.core.state import AgentState, EvidenceItem, ToolExecutionResult
 from agents.langchain_runtime.core.tool_result import ToolResult
 from agents.text_truncation import truncate_at_natural_boundary
@@ -37,6 +40,9 @@ def format_evidence_context(items: list[EvidenceItem], gaps: list[str] | None = 
             "quality: "
             f"source_kind={item.source_kind}; freshness={item.freshness}; "
             f"reliability={item.reliability}; relevance={item.relevance}"
+        )
+        lines.append(
+            f"evidence_id: E{index}; grade: {grade_for_source(item.source, item.reliability)}"
         )
         lines.append(f"summary: {item.summary}")
         if item.raw_excerpt:
@@ -83,6 +89,8 @@ def _item_from_tool_result(result: ToolExecutionResult) -> EvidenceItem:
         confidence=confidence,
         gaps=gaps,
         metadata={**result.metadata, "step_id": result.step_id, "status": result.status},
+        slot=slot_for_tool(result.tool),
+        as_of=_now_iso(),
         **_quality_for_tool(result.tool),
     )
 
@@ -102,6 +110,8 @@ def _item_from_normalized_tool_result(result: ToolExecutionResult, tool_result: 
         raw_excerpt=truncate_at_natural_boundary(tool_result.raw_text, _excerpt_limit(result.tool), "\n..."),
         confidence=confidence,
         gaps=_dedupe(tool_result.gaps),
+        slot=slot_for_tool(result.tool),
+        as_of=_now_iso(),
         metadata=metadata,
         **_quality_for_tool(result.tool),
     )
@@ -216,3 +226,7 @@ def _dedupe(values: list[str]) -> list[str]:
         seen.add(normalized)
         result.append(normalized)
     return result
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")

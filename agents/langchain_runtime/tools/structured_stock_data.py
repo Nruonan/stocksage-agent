@@ -25,11 +25,11 @@ def structured_market_data_query(query: str) -> str:
         return f"结构化行情数据查询异常: 后端行情服务不可用: {exc}"
 
     if target_type == "single_stock":
-        return _structured_single_stock_text(target, market_service, question)
+        return _structured_single_stock_text(target, market_service, question, params.get("sections", ""))
     if target_type in {"sector", "industry"}:
-        return _structured_sector_text(target, market_service)
+         return _structured_sector_text(target, market_service, question)
     if target_type == "index":
-        return _structured_index_text(target, market_service)
+         return _structured_index_text(target, market_service, question)
     if target_type == "fund":
         return _structured_fund_text(target, market_service)
     if target_type == "market":
@@ -48,24 +48,68 @@ def structured_market_data_tool(query: str) -> str:
     return structured_market_data_query(query)
 
 
-@tool("structured_stock_data")
-def structured_stock_data_tool(query: str) -> str:
-    """查询单只 A 股的结构化行情、财务、公司概况和股东数据。"""
-    return structured_stock_data_query(query)
+_ALL_SECTIONS: tuple[str, ...] = ("quote", "financial", "profile", "holders", "technical")
+# 问题相关的附加段归到所属主段，便于按 sections 裁剪
+_SECTION_OF_DATA_TYPE = {
+    "year_performance": "quote",
+    "latest_report_profit": "financial",
+    "technical_indicators": "quote",
+ }
+ 
+ 
+ # 指数名称 -> 中证指数代码（成分权重接口只支持 000 开头的中证系指数）
+
+_INDEX_WEIGHT_CODES = {
+    "沪深300": "000300",
+    "上证50": "000016",
+    "中证500": "000905",
+    "中证1000": "000852",
+    "中证100": "000903",
+    "中证800": "000906",
+    "上证180": "000010",
+}
 
 
-def _structured_single_stock_text(target: str, market_service: Any, question: str = "") -> str:
+def _match_index_alias(name: str) -> str:
+    """带后缀的指数名（沪深300指数） -> 权重代码；未命中给空串。"""
+    text = (name or "").replace("指数", "").strip()
+    return _INDEX_WEIGHT_CODES.get(text, "")
+
+
+def _question_hint(target: str) -> str:
+    """取 target 里的 question= 参数（规划器拼参时带问题原文，用于按需附加数据段）。"""
+    params = _parse_query_params(target or "")
+    return params.get("question", "") or (target or "")
+
+
+def _structured_single_stock_text(
+    target: str,
+    market_service: Any,
+    question: str = "",
+    sections_param: str = "",
+) -> str:
     code = _extract_stock_code(target)
     if not code:
         return "错误：结构化个股数据查询需要 6 位 A 股股票代码。"
 
-    sections = [
+    requested = {name.strip() for name in (sections_param or "").split(",") if name.strip()}
+    # 未指定或出现未知段时退回全量，保持无 sections 参数时的旧行为
+    if not requested or not requested <= set(_ALL_SECTIONS):
+        requested = set(_ALL_SECTIONS)
+
+    available = [
         ("行情数据", "quote", lambda: market_service.get_stock_quote(code)),
         ("财务指标", "financial", lambda: market_service.get_stock_financial(code)),
         ("公司概况", "profile", lambda: market_service.get_stock_profile(code)),
         ("股东信息", "holders", lambda: market_service.get_stock_holders(code)),
+        ("技术指标与信号", "technical", lambda: market_service.get_stock_indicators(code, days=60)),
     ]
-    sections.extend(_stock_question_specific_sections(code, question, market_service))
+    sections = [section for section in available if section[1] in requested]
+    sections.extend(
+        extra
+        for extra in _stock_question_specific_sections(code, question, market_service)
+        if _SECTION_OF_DATA_TYPE.get(extra[1]) in requested and extra[1] not in {s[1] for s in sections}
+    )
     return _format_sections("结构化个股数据", [f"股票代码: {code}"], sections)
 
 
@@ -85,10 +129,19 @@ def _stock_question_specific_sections(code: str, question: str, market_service: 
         sections.append(
             ("最新财报利润", "latest_report_profit", lambda: market_service.get_stock_financial(code))
         )
+    # 技术面问题（走势/金叉/超买/支撑压力）附带指标与语义信号
+    needs_technical = any(
+        term in text
+        for term in ["技术", "金叉", "死叉", "超买", "超卖", "macd", "kdj", "rsi", "均线", "布林", "压力", "支撑"]
+    )
+    if needs_technical:
+        sections.append(
+            ("技术指标与信号", "technical_indicators", lambda: market_service.get_stock_indicators(code, days=60))
+        )
     return sections
 
 
-def _structured_sector_text(target: str, market_service: Any) -> str:
+def _structured_sector_text(target: str, market_service: Any, question: str = "") -> str:
     name = _strip_target_value(target).replace("板块", "").replace("行业", "").strip()
     if not name:
         return "错误：结构化板块数据查询需要板块或行业名称。"
@@ -96,16 +149,30 @@ def _structured_sector_text(target: str, market_service: Any) -> str:
         ("行情数据", "sector_quote", lambda: market_service.get_sector_quote(name)),
         ("成分股", "sector_components", lambda: market_service.get_industry_components(name)),
     ]
+    # 板块资讯（同花顺日度汇总：涨跌/资金/领涨股），明确问资讯/消息/资金时附带
+    question = question or _question_hint(target)
+    if any(term in question for term in ("资讯", "消息", "新闻", "资金", "领涨")):
+        sections.append(("板块资讯", "board_summary", lambda: market_service.get_board_summary()))
     return _format_sections("结构化板块数据", [f"目标: {name}"], sections)
 
 
-def _structured_index_text(target: str, market_service: Any) -> str:
+def _structured_index_text(target: str, market_service: Any, question: str = "") -> str:
     name = _strip_target_value(target)
     if not name:
         return "错误：结构化指数数据查询需要指数名称。"
     sections = [
         ("行情数据", "index_quote", lambda: market_service.get_index_quote(name)),
     ]
+    question = question or _question_hint(target)
+    # 涉及估值（贵不贵/PE/PB/分位）时附带指数估值段；成分权重用「成分/权重」触发
+    if any(term in question for term in ("估值", "贵不贵", "pe", "pb", "市盈", "市净", "分位")):
+        sections.append(("指数估值", "index_valuation", lambda: market_service.get_index_valuation(name)))
+    if any(term in question for term in ("成分", "权重", "持仓")):
+        code = _INDEX_WEIGHT_CODES.get(name) or _match_index_alias(name)
+        if code:
+            sections.append(
+                ("成分权重", "index_cons_weight", lambda: market_service.get_index_cons_weight(code))
+            )
     return _format_sections("结构化指数数据", [f"目标: {name}"], sections)
 
 
@@ -208,15 +275,29 @@ def _format_service_result(result: Any, data_type: str, title: str) -> list[str]
     meta = result.get("_mx_meta") or {}
     if isinstance(meta, dict) and meta:
         cache_state = "缓存" if meta.get("from_cache") else "实时"
-        quota = "，额度降级" if meta.get("quota_exhausted") else ""
+        quota = "，数据降级" if meta.get("quota_exhausted") else ""
         lines.append(f"数据状态: {cache_state}{quota}")
+
+    # 技术指标：klines/indicators 是并行数组而非 tables；输出最新指标行 + 语义信号摘要
+    if result.get("indicators"):
+        series = result["indicators"]
+        latest = series[-1] if isinstance(series[-1], dict) else {}
+        lines.append(f"最新指标（{latest.get('日期')}）: " + "，".join(
+            f"{key}={value}" for key, value in latest.items() if key != "日期" and value is not None
+        ))
+        summary = result.get("signal_summary")
+        if summary:
+            lines.append(f"信号速览: {summary}")
+        for sig in (result.get("signals") or [])[:5]:
+            lines.append(f"- {sig.get('date')} {sig.get('name')}（{sig.get('type')}）: {sig.get('detail')}")
+        return lines
 
     tables = result.get("tables") or []
     if not tables:
-        return [*lines, f"未获取 {title}: 无表格数据"]
-
+         return [*lines, f"未获取 {title}: 无表格数据"]
+ 
     for idx, table in enumerate(tables[:3], start=1):
-        lines.extend(_format_table(table, default_name=f"{data_type}_{idx}"))
+         lines.extend(_format_table(table, default_name=f"{data_type}_{idx}"))
     return lines
 
 

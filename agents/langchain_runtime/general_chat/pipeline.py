@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import queue
 import re
+import threading
 from typing import Iterator
 
 from agents.langchain_runtime.advisor import run_advisor
 from agents.langchain_runtime.context import compact_history
+from agents.langchain_runtime.core.slots import slot_label
 from agents.langchain_runtime.event_adapter import final_text_from_result
 from agents.langchain_runtime.llm_factory import create_chat_model, resolve_llm_settings
 from agents.langchain_runtime.observability import llm_done_event, llm_error_event, llm_start_event, start_timer
@@ -70,7 +73,8 @@ def general_chat_stream(
 
     if plan.steps:
         yield {"type": "status", "stage": "tool_execution", "content": "正在获取并汇总金融证据...\n"}
-    tool_results = execute_tool_plan(
+    sink: dict = {}
+    yield from _iter_tool_progress(
         plan,
         effective_message,
         {
@@ -82,9 +86,14 @@ def general_chat_stream(
             "advisor": lambda query: run_advisor(query, max_answer_chars=1600),
             "buffett": buffett_query,
         },
+        sink,
     )
+    if sink.get("error") is not None:
+        yield {"type": "error", "content": f"工具执行失败: {sink['error']}"}
+        return
+    tool_results = sink.get("results") or []
     yield _trace_tool_results(tool_results)
-    evidence = build_evidence(tool_results, plan.gaps)
+    evidence = build_evidence(tool_results, plan.gaps, plan.slot_gaps)
     unresolved_gaps = _collect_gaps(evidence)
     if unresolved_gaps:
         yield {"type": "status", "stage": "gap_search", "content": "正在补充检索信息缺口...\n"}
@@ -99,6 +108,7 @@ def general_chat_stream(
 
     evidence_context = format_evidence_context(evidence, unresolved_gaps)
 
+    yield _evidence_event(evidence, unresolved_gaps)
     yield {"type": "status", "stage": "evidence_merge", "content": "正在生成综合回答...\n"}
     yield from _stream_final_answer(effective_message, history, evidence_context)
     source_text = format_web_sources_for_chat(evidence)
@@ -120,31 +130,53 @@ def _empty_resolution():
     return StockResolutionResult()
 
 
+def _evidence_event(evidence, gaps: list[str]) -> dict:
+    """证据折叠块：前端展示来源、采集时点、A/B/C 分级与时效。"""
+    items = [
+        {
+            "source": item.source,
+            "slot": item.slot,
+            "slotLabel": slot_label(item.slot),
+            "category": item.category,
+            "summary": item.summary,
+            "sourceKind": item.source_kind,
+            "freshness": item.freshness,
+            "reliability": item.reliability,
+            "asOf": item.as_of,
+            "evidenceId": f"E{idx}",
+            "grade": item.grade,
+            "fresh": item.fresh,
+            "webSources": [
+                {"title": source.title, "url": source.url, "publishedDate": source.published_date}
+                for source in item.web_sources
+            ],
+        }
+        for idx, item in enumerate(evidence, start=1)
+    ]
+    return {"type": "evidence", "items": items, "gaps": gaps}
+
+
 def _trace_intent(decision) -> dict:
-    needs = []
-    if decision.needs_market_data or decision.needs_financial_data:
-        needs.append("行情/财务")
-    if decision.needs_sentiment:
-        needs.append("舆情")
-    if decision.needs_web_search:
-        needs.append("联网搜索")
-    if decision.needs_advisor:
-        needs.append("投资参考")
+    slot_items = [
+        f"{slot_label(slot.id)}（{slot.priority}）" for slot in decision.slots
+    ]
     return _trace_event(
         "intent",
         "识别意图",
         [
             f"问题类型: {decision.topic_type}",
+            f"回答形态: {decision.answer_shape}",
             f"置信度: {decision.confidence:.2f}",
-            f"数据需求: {', '.join(needs) if needs else '无需外部数据'}",
+            f"证据槽位: {', '.join(slot_items) if slot_items else '无需外部数据'}",
         ],
         {
             "target_type": decision.target_type,
             "targets": decision.targets,
             "answer_mode": decision.answer_mode,
+            "answer_shape": decision.answer_shape,
             "topic_type": decision.topic_type,
             "confidence": decision.confidence,
-            "needs": needs,
+            "slots": [slot.model_dump() for slot in decision.slots],
             "stock_mentions": decision.stock_mentions,
             "stock_codes": decision.stock_codes,
         },
@@ -185,6 +217,8 @@ def _trace_entity_resolution(resolution) -> dict:
 def _trace_tool_plan(plan) -> dict:
     tools = [step.tool for step in plan.steps]
     items = [f"{step.tool}: {step.reason}" for step in plan.steps]
+    if plan.skipped_slots:
+        items.append(f"本轮跳过槽位: {', '.join(slot_label(slot) for slot in plan.skipped_slots)}")
     if plan.gaps:
         items.extend(f"缺口: {gap}" for gap in plan.gaps)
     return _trace_event(
@@ -195,8 +229,49 @@ def _trace_tool_plan(plan) -> dict:
             "tools": tools,
             "steps": [step.model_dump() for step in plan.steps],
             "gaps": plan.gaps,
+            "slot_gaps": [gap.model_dump() for gap in plan.slot_gaps],
+            "skipped_slots": plan.skipped_slots,
         },
     )
+
+
+def _iter_tool_progress(plan, user_message: str, tool_funcs: dict, sink: dict):
+    """在线程里跑工具计划，边跑边 yield 工具进度事件；结果与异常写入 sink。"""
+    events: queue.Queue = queue.Queue()
+
+    def _worker() -> None:
+        try:
+            sink["results"] = execute_tool_plan(
+                plan, user_message, tool_funcs, on_event=events.put
+            )
+        except Exception as exc:
+            sink["error"] = exc
+        finally:
+            events.put(None)
+
+    worker = threading.Thread(target=_worker, daemon=True, name="gc-tool-stream")
+    worker.start()
+    try:
+        while True:
+            item = events.get()
+            if item is None:
+                break
+            yield _tool_progress_trace(item)
+    finally:
+        worker.join(timeout=5)
+
+
+def _tool_progress_trace(item: dict) -> dict:
+    """把执行器的工具事件转成 trace 事件，stage 即事件名（WS 层据此映射 chat.tool_*）。"""
+    name = str(item.get("name") or "tool_call_started")
+    tool = item.get("tool") or "工具"
+    if name == "tool_call_started":
+        content = f"正在执行 {tool}…"
+    elif name == "tool_call_completed":
+        content = f"{tool} 完成（{item.get('duration_ms', 0)}ms）"
+    else:
+        content = f"{tool} 失败: {item.get('error') or '未知错误'}"
+    return {"type": "trace", "stage": name, "title": "工具执行", "content": content, "payload": item}
 
 
 def _trace_tool_results(tool_results: list[ToolExecutionResult]) -> dict:

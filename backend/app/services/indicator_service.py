@@ -132,3 +132,113 @@ def compute_indicators(rows: list[dict]) -> list[dict]:
             }
         )
     return result
+
+# =============================================================================
+# 语义信号（金叉/死叉/超买超卖/均线多头/布林挤压/放量）— 供报告「信号速览」与 Agent 证据
+# =============================================================================
+
+_SIGNAL_LIMIT = 10
+
+
+def compute_signals(rows: list[dict], indicators: Optional[list[dict]] = None, lookback: int = 5) -> dict:
+    """从指标序列提炼语义信号；指标序列缺省时内部调用 compute_indicators。
+
+    返回 {"signals": [{"date","name","type","detail"}], "summary": "信号速览文本"}。
+    只看最近 lookback 根 K 线内出现的新信号，避免把一个月前的金叉当今日结论。
+    """
+    if indicators is None:
+        indicators = compute_indicators(rows)
+    if not indicators or not rows:
+        return {"signals": [], "summary": "暂无技术信号（数据不足）"}
+
+    n = len(indicators)
+    signals: list[dict] = []
+
+    def _val(idx: int, key: str) -> Optional[float]:
+        if 0 <= idx < n:
+            return _num((indicators[idx] or {}).get(key))
+        return None
+
+    def _close(idx: int) -> Optional[float]:
+        if 0 <= idx < len(rows):
+            return _num((rows[idx] or {}).get("收盘"))
+        return None
+
+    def _volume(idx: int) -> Optional[float]:
+        if 0 <= idx < len(rows):
+            return _num((rows[idx] or {}).get("成交量"))
+        return None
+
+    def _add(idx: int, name: str, kind: str, detail: str) -> None:
+        signals.append(
+            {
+                "date": str((indicators[idx] or {}).get("日期") or ""),
+                "name": name,
+                "type": kind,
+                "detail": detail,
+            }
+        )
+
+    start = max(1, n - max(1, int(lookback)))
+    for i in range(start, n):
+        prev, cur = i - 1, i
+
+        # MACD 金叉/死叉：DIF 上穿/下穿 DEA
+        dif_p, dea_p = _val(prev, "dif"), _val(prev, "dea")
+        dif_c, dea_c = _val(cur, "dif"), _val(cur, "dea")
+        if None not in (dif_p, dea_p, dif_c, dea_c):
+            if dif_p <= dea_p and dif_c > dea_c:
+                _add(i, "MACD金叉", "bullish", f"DIF {dif_c} 上穿 DEA {dea_c}")
+            elif dif_p >= dea_p and dif_c < dea_c:
+                _add(i, "MACD死叉", "bearish", f"DIF {dif_c} 下穿 DEA {dea_c}")
+
+        # KDJ 金叉/死叉：K 上穿/下穿 D
+        k_p, d_p = _val(prev, "k"), _val(prev, "d")
+        k_c, d_c = _val(cur, "k"), _val(cur, "d")
+        if None not in (k_p, d_p, k_c, d_c):
+            if k_p <= d_p and k_c > d_c:
+                _add(i, "KDJ金叉", "bullish", f"K {k_c} 上穿 D {d_c}")
+            elif k_p >= d_p and k_c < d_c:
+                _add(i, "KDJ死叉", "bearish", f"K {k_c} 下穿 D {d_c}")
+
+    last = n - 1
+    rsi6 = _val(last, "rsi6")
+    if rsi6 is not None:
+        if rsi6 >= 80:
+            _add(last, "RSI超买", "bearish", f"RSI6={rsi6}（≥80）")
+        elif rsi6 <= 20:
+            _add(last, "RSI超卖", "bullish", f"RSI6={rsi6}（≤20）")
+
+    # 均线多头/空头排列：收盘价与 MA5/MA10/MA20 的顺序
+    close = _close(last)
+    ma5, ma10, ma20 = _val(last, "ma5"), _val(last, "ma10"), _val(last, "ma20")
+    if None not in (close, ma5, ma10, ma20):
+        if close > ma5 > ma10 > ma20:
+            _add(last, "均线多头排列", "bullish", f"收盘 {close} > MA5 {ma5} > MA10 {ma10} > MA20 {ma20}")
+        elif close < ma5 < ma10 < ma20:
+            _add(last, "均线空头排列", "bearish", f"收盘 {close} < MA5 {ma5} < MA10 {ma10} < MA20 {ma20}")
+
+    # 布林挤压：带宽处于近 60 根的低位（<30 分位），暗示变盘临近
+    band_widths = []
+    for i in range(max(0, n - 60), n):
+        up, low = _val(i, "boll_up"), _val(i, "boll_low")
+        mid = _val(i, "boll_mid")
+        if None not in (up, low, mid) and mid:
+            band_widths.append((up - low) / mid)
+    if len(band_widths) >= 30 and last >= 0:
+        cur_width = band_widths[-1]
+        rank = sum(1 for w in band_widths if w <= cur_width) / len(band_widths)
+        if rank <= 0.3:
+            _add(last, "布林带收口", "neutral", f"带宽处于近60日 {rank:.0%} 分位，波动收敛")
+
+    # 放量：最新成交量 > 5 日均量 1.5 倍
+    vols = [_volume(i) for i in range(max(0, n - 6), n)]
+    if len(vols) == 6 and all(v is not None for v in vols):
+        avg5 = sum(vols[:5]) / 5
+        if avg5 and vols[-1] > avg5 * 1.5:
+            _add(last, "放量", "neutral", f"成交量 {vols[-1]:.0f} 为 5 日均量 {avg5:.0f} 的 {vols[-1] / avg5:.1f} 倍")
+
+    # 同一天多个信号合并展示，最多保留 _SIGNAL_LIMIT 条
+    summary_parts = [f"{s['name']}（{s['type']}）" for s in signals[-_SIGNAL_LIMIT:]]
+    summary = "；".join(summary_parts) if summary_parts else "近 5 根 K 线无新增语义信号"
+    return {"signals": signals[-_SIGNAL_LIMIT:], "summary": summary}
