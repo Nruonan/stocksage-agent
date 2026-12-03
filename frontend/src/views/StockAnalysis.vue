@@ -357,6 +357,61 @@
             </div>
           </el-tab-pane>
 
+          <!-- Tab 6: 深度报告（数据驱动的模板化研报，与巴菲特 AI 定性分析互补） -->
+          <el-tab-pane label="深度报告" name="report" lazy>
+            <div class="report-section">
+              <!-- 未生成：生成入口 + 最近任务 -->
+              <div v-if="!reportJob || (!reportJobStreaming && reportJob.status !== 'succeeded')" class="report-empty">
+                <el-empty :description="reportEmptyText" :image-size="72">
+                  <el-button type="primary" size="large" :loading="reportJobStreaming" @click="createReportJob">
+                    <el-icon><DataAnalysis /></el-icon> 生成深度报告
+                  </el-button>
+                </el-empty>
+              </div>
+
+              <!-- 进行中：阶段进度 -->
+              <div v-if="reportJob && (reportJobStreaming || ['pending', 'collecting', 'rendering'].includes(reportJob.status))" class="report-progress-wrap">
+                <div class="report-progress-head">
+                  <span>正在生成：{{ reportJob.stock_code }}</span>
+                  <el-tag size="small">{{ reportStatusText }}</el-tag>
+                </div>
+                <el-progress :percentage="reportJob.progress || 0" :stroke-width="14" striped striped-flow />
+                <div class="report-progress-stage">{{ reportJob.stage || '' }}</div>
+              </div>
+
+              <!-- 失败提示 -->
+              <el-alert
+                v-if="reportJob && reportJob.status === 'failed'"
+                type="warning"
+                :closable="false"
+                show-icon
+                :title="`报告生成失败：${reportJob.error_message || '未知原因'}`"
+                class="report-error-alert"
+              />
+
+              <!-- 完成：iframe 预览 + 下载 -->
+              <div v-if="reportJob && reportJob.status === 'succeeded' && reportJob.html_path" class="report-done-wrap">
+                <div class="report-done-header">
+                  <div>
+                    <span class="report-done-title">数据时点 {{ reportJob.as_of }}</span>
+                    <el-tag size="small" type="success" style="margin-left: 8px;">生成完成</el-tag>
+                  </div>
+                  <div>
+                    <el-button size="small" :loading="reportJobStreaming" @click="createReportJob">重新生成</el-button>
+                    <el-button size="small" type="primary" plain @click="openReportInNewTab">
+                      <el-icon><Document /></el-icon> 新窗口打开
+                    </el-button>
+                  </div>
+                </div>
+                <iframe
+                  :src="reportJob.html_path"
+                  class="report-preview-frame"
+                  :title="`深度报告预览 ${reportJob.stock_code}`"
+                ></iframe>
+              </div>
+            </div>
+          </el-tab-pane>
+
         </el-tabs>
 
         <!-- 数据质量问题只在分析类维度展示：固定在卡片底部，不改变卡片与竖栏高度 -->
@@ -414,10 +469,10 @@ export default { name: 'StockAnalysis' }
  * 提供个股深度分析功能：行情图表、财务数据、舆情分析、AI分析报告。
  * 路由参数 :code 可选，未指定时显示搜索框。
  */
-import { ref, computed, watch, onMounted, onActivated, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onActivated, onBeforeUnmount, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { Star, MagicStick, Download, ChatDotRound } from '@element-plus/icons-vue'
+import { Star, MagicStick, Download, ChatDotRound, DataAnalysis, Document } from '@element-plus/icons-vue'
 import api, { fetchWithRetry } from '@/api'
 import AIAnalysisPanel from '@/components/AIAnalysisPanel.vue'
 import HistoryDrawer from '@/components/HistoryDrawer.vue'
@@ -497,6 +552,7 @@ const analysisTabs = [
   { name: 'sentiment', label: 'AI舆情分析' },
   { name: 'data_analysis', label: 'AI数据分析' },
   { name: 'buffett', label: '巴菲特评估' },
+  { name: 'report', label: '深度报告' },
 ]
 
 /** 携带当前标的跳转通用聊天，聊天页据此展示并绑定该股票 */
@@ -1924,6 +1980,131 @@ function selectStock(code) {
 }
 
 // =========================================================================
+// 深度报告（数据驱动的模板化研报，独立 Tab）
+// =========================================================================
+const reportJob = ref(null)
+const reportJobStreaming = ref(false)
+let reportPollTimer = null
+
+const reportEmptyText = computed(() =>
+  stockCode.value ? '点击按钮，系统将自动采集行情、财务、报表、资金、股权与机构数据，模板化生成研报' : ''
+)
+
+const reportStatusText = computed(() => {
+  const labels = {
+    pending: '排队中',
+    collecting: '采集中',
+    rendering: '渲染中',
+    succeeded: '已完成',
+    failed: '已失败',
+  }
+  return labels[reportJob.value?.status] || reportJob.value?.status || ''
+})
+
+/** 停止轮询 */
+function stopReportPolling() {
+  if (reportPollTimer) {
+    clearInterval(reportPollTimer)
+    reportPollTimer = null
+  }
+}
+
+/** 创建报告任务并开始轮询进度 */
+async function createReportJob() {
+  if (!stockCode.value || reportJobStreaming.value) return
+  reportJobStreaming.value = true
+  try {
+    // axios 拦截器已返回 {code, message, data}，直接按 body 解析
+    const res = await api.post('/report/jobs', {
+      code: stockCode.value,
+      name: stockName.value,
+      style: 'standard',
+      reuse: true,
+    })
+    if (res.code !== 0) {
+      ElMessage.warning(res.message || '创建报告任务失败')
+      return
+    }
+    reportJob.value = res.data.job
+    if (reportJob.value.status === 'succeeded') {
+      // 同日已有报告（deduplicated），直接展示
+      return
+    }
+    startReportPolling()
+  } catch (err) {
+    console.error('[report] 创建任务失败:', err)
+    ElMessage.error('创建报告任务失败，请稍后重试')
+  } finally {
+    reportJobStreaming.value = false
+  }
+}
+
+/** 轮询任务状态（1.2s 间隔；succeeded/failed 即停） */
+function startReportPolling() {
+  stopReportPolling()
+  reportPollTimer = setInterval(async () => {
+    const job = reportJob.value
+    if (!job?.id) {
+      stopReportPolling()
+      return
+    }
+    try {
+      const res = await api.get(`/report/jobs/${job.id}`)
+      if (res.code === 0) {
+        reportJob.value = res.data.job
+        if (['succeeded', 'failed'].includes(reportJob.value.status)) {
+          stopReportPolling()
+          if (reportJob.value.status === 'succeeded') {
+            ElMessage.success('深度报告已生成')
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('[report] 轮询失败:', err)
+    }
+  }, 1200)
+}
+
+/** 新窗口打开报告（下载用浏览器另存） */
+function openReportInNewTab() {
+  if (reportJob.value?.html_path) {
+    window.open(reportJob.value.html_path, '_blank')
+  }
+}
+
+// 切换标的或切到报告 Tab 时，拉取该股最近一次任务（同日已完成可直接复用展示）
+async function loadLatestReportJob() {
+  if (!stockCode.value) return
+  try {
+    const res = await api.get('/report/jobs', { params: { code: stockCode.value, limit: 1 } })
+    if (res.code === 0 && res.data.items.length) {
+      reportJob.value = res.data.items[0]
+      if (!['succeeded', 'failed'].includes(reportJob.value.status)) {
+        startReportPolling()
+      }
+    }
+  } catch (err) {
+    console.warn('[report] 查询最近任务失败:', err)
+  }
+}
+
+watch(() => stockCode.value, () => {
+  stopReportPolling()
+  reportJob.value = null
+  if (activeTab.value === 'report') {
+    loadLatestReportJob()
+  }
+})
+
+watch(activeTab, (tab) => {
+  if (tab === 'report' && stockCode.value && !reportJob.value) {
+    loadLatestReportJob()
+  }
+})
+
+onBeforeUnmount(stopReportPolling)
+
+// =========================================================================
 // 监听路由变化
 // =========================================================================
 watch(() => route.params.code, (newCode) => {
@@ -2713,6 +2894,47 @@ onActivated(loadFromRoute)
 }
 .buffett-error-alert {
   margin-top: 16px;
+}
+
+/* 深度报告 Tab */
+.report-section {
+  min-height: 320px;
+}
+.report-progress-wrap {
+  padding: 12px 4px;
+}
+.report-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.report-progress-stage {
+  margin-top: 8px;
+  color: var(--text-secondary, #6b7280);
+  font-size: 13px;
+}
+.report-error-alert {
+  margin-top: 16px;
+}
+.report-done-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.report-done-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+.report-preview-frame {
+  width: 100%;
+  height: 560px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #f6f7f9;
 }
 
 @media (max-width: 900px) {
