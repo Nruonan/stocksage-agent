@@ -1902,7 +1902,12 @@ def stock_earnings_forecast(code: str) -> list[dict]:
 
 
 def stock_earnings_express(code: str) -> list[dict]:
-    """业绩快报（东财 stock_yjkb_em），按最近 4 个报告期回退，6h 缓存；无快报返回空列表。"""
+    """业绩快报（东财 stock_yjkb_em），按最近 4 个报告期回退，6h 缓存。
+
+    快报披露率低，报告期无记录时东财返回 ``result: null``，akshare 会在
+    ``data_json["result"]["pages"]`` 处抛 TypeError。该空态按"本期无快报"处理，
+    整体无记录时返回空列表并缓存，避免每次报告都重试 4 个报告期。
+    """
     target = (code or "").strip()
     if not target:
         raise AkshareError("股票代码不能为空", kind="not_found", source="stock_yjkb_em")
@@ -1923,11 +1928,11 @@ def stock_earnings_express(code: str) -> list[dict]:
                 continue
             matched = _filter_by_code(rows, target)
             if matched:
+                _cache_set("earnings_express", target, matched, TTL_EARNINGS)
                 return matched
-        if last_error is not None and last_error.kind != "not_found":
-            raise AkshareError(
-                f"未获取到 {target} 的业绩快报：{last_error}", kind="network", source="stock_yjkb_em"
-            ) from last_error
+        if last_error is not None:
+            logger.info("业绩快报 %s 近 4 个报告期无记录（末次异常：%s）", target, last_error)
+        _cache_set("earnings_express", target, [], TTL_EARNINGS)
         return []
 
     return _cached_single_flight("earnings_express", target, TTL_EARNINGS, miss)
