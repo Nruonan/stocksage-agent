@@ -42,16 +42,8 @@ def warm_dashboard_cache() -> None:
 
     threading.Thread(target=_warm_code_list, daemon=True).start()
 
-    # 港股 / 美股名称索引：只能靠东财全市场快照（数十秒且易限流），放后台串行预热
-    def _warm_market_names() -> None:
-        try:
-            from app.services import market_name_index
-
-            market_name_index.warm_in_background()
-        except Exception as exc:
-            logger.warning("港股/美股名称索引预热失败（可忽略）: %s", exc)
-
-    threading.Thread(target=_warm_market_names, daemon=True).start()
+    # 港/美名称索引不在启动预热：只能靠东财分页全市场快照（数十秒），与上面的
+    # A 股快照抢同一个 push2 IP 限额，启动瞬间并发必然双双失败。
 
     try:
         from app.services.memory_service import get_memory_service
